@@ -18,6 +18,9 @@ You are in a stew: a dir of writable repo clones plus `notes/`, usually in a san
   `--brief`, the file becomes its `notes/BRIEF.md`; with `--start`, an agent begins on it.
   Without `--start` it waits for a human.
 - Agents in this stew: hc, see `hc --skill`. Agents in a new stew: `stew new`.
+- To show a terminal to Georg as a tab of this stew's space in herdr-app, start it with
+  `hc run --bg --label herdr.space=stew --label herdr.tab=<name> …` (or add the labels later
+  with `hc label <t> …`). Unlabelled terminals stay hidden; leave background workers that way.
 - `stew agent <id> "<task>"`: an agent in another stew you started (e.g. a prepared one).
 - `stew ls --from .`: stews started from here, with their state and agents' status
   (`--json`: with their READMEs, as last pushed).
