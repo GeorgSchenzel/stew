@@ -100,7 +100,7 @@ Sites (`sites:` in config.yaml; default `desktop: {driver: bento}`, `desktop-hos
 host}`; `site:` picks the default): `{driver: bento, box: stews, via: ssh mac}`, `{driver:
 host, root: ~/projects/stews}`. A bento site is one box (`box:`, default `stews`), every stew
 on it a cell of that box named by its id (`bento cell create <box> <id> -e STEW_TOKEN=… -e
-HC_SESSION=stew-<id>`), its root `/workspace/<id>`; `exec`, `enter` and the hub's own commands
+HC_SESSION=stew-<id> -e XDG_RUNTIME_DIR=/var/run/hc`: hc's sockets, short), its root `/workspace/<id>`; `exec`, `enter` and the hub's own commands
 go through `bento exec|enter <box> --cell <id>`. stew never makes the box: `bento create
 <box>` first (its disk size is fixed then); a stopped box is booted by creating a stew in it,
 `start` and `exec`. `stop` stops the stew's cell (what runs in it), never the box; `remove`

@@ -23,6 +23,10 @@ use crate::id;
 /// Where the box keeps its cells' dirs.
 pub const WORKSPACE: &str = "/workspace";
 
+/// The cells' runtime dir (`XDG_RUNTIME_DIR`), where hc puts its sockets: short, and on the
+/// box's `/var/run` tmpfs, so it is fresh at every boot.
+pub const HC_RUNTIME_DIR: &str = "/var/run/hc";
+
 // bento's exit codes (contracts.md, Exit codes; CELLS.md)
 const NO_SUCH: i32 = 121;
 const NOT_RUNNING: i32 = 122;
@@ -112,10 +116,14 @@ impl Bento {
         )
     }
 
-    /// The cell's env: the stew's, and its own hc session.
+    /// The cell's env: the stew's, and its own hc session. A box has no runtime dir, so hc
+    /// would put the session's sockets in its state dir under HOME, where
+    /// `<session>/<session>.holder.<n>.sock` passes the 107 bytes a socket path may have
+    /// once an id is longer than about 19 characters; `HC_RUNTIME_DIR` keeps them short.
     fn cell_env(&self, t: &Target) -> Vec<(String, String)> {
         let mut env = t.env.clone();
         env.push(("HC_SESSION".into(), hc_session(&t.id)));
+        env.push(("XDG_RUNTIME_DIR".into(), HC_RUNTIME_DIR.into()));
         env
     }
 }
@@ -630,7 +638,7 @@ exit "$(cat "$d/$k.code" 2>/dev/null || echo 0)"
         assert_eq!(
             f.calls(),
             [format!(
-                "cell create dev {id} -e STEW_TOKEN=t0k -e HC_SESSION=stew-{id} --json"
+                "cell create dev {id} -e STEW_TOKEN=t0k -e HC_SESSION=stew-{id} -e XDG_RUNTIME_DIR=/var/run/hc --json"
             )]
         );
         f.answer("cell-create", 123, "", "bento: cell exists\n");
