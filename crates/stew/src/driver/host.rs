@@ -3,10 +3,12 @@
 //! own. For what bento can't do (bento itself: no KVM in a box) and for stew's own tests.
 
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
-use super::{BoxState, Driver, ExecOpts, Launch, LocalRemotes, Output, Port, Status, Target, run};
+use super::{
+    BoxState, Driver, ExecOpts, Launch, LocalRemotes, Output, Port, Status, Target, hc_session, run,
+};
 use crate::config::DriverKind;
 use crate::error::{Result, fail};
 use crate::id;
@@ -17,13 +19,6 @@ pub struct Host {
     hub: String,
     /// The dir holding the in-box client (as `stew`), first on its stews' `PATH`.
     client: Option<PathBuf>,
-}
-
-/// The hc session of a host stew's own core. A stew owns a whole machine elsewhere (a box);
-/// on the host it gets a session of its own, so the hub's core (hc's default session) can add
-/// it as a machine like a box, and its agents' `hc` reaches its own core.
-pub fn hc_session(id: &str) -> String {
-    format!("stew-{id}")
 }
 
 impl Host {
@@ -60,42 +55,6 @@ impl Host {
             .map(|d| d.to_string_lossy().into_owned())
             .collect()
     }
-
-    fn guest(&self, t: &Target, guest: &str) -> Result<PathBuf> {
-        let root = self
-            .existing_root(t)?
-            .ok_or_else(|| fail!("stew {} has no dir on this site", t.id))?;
-        let rel = Path::new(guest);
-        if rel
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
-        {
-            return Err(fail!(
-                "'{guest}': a path relative to the stew root, without '..'"
-            ));
-        }
-        Ok(root.join(rel))
-    }
-}
-
-fn cp(from: &Path, to: &Path) -> Result<()> {
-    let launch = Launch {
-        argv: vec![
-            "cp".into(),
-            "-R".into(),
-            "--".into(),
-            from.to_string_lossy().into(),
-            to.to_string_lossy().into(),
-        ],
-        cwd: None,
-        env: vec![],
-        path: vec![],
-    };
-    let (code, _, err) = run(&launch, None, None)?;
-    if code != 0 {
-        return Err(fail!("cp failed: {}", String::from_utf8_lossy(&err).trim()));
-    }
-    Ok(())
 }
 
 impl Driver for Host {
@@ -115,11 +74,6 @@ impl Driver for Host {
             Some(_) => Ok(vec![]),
             None => Err(fail!("stew {} has no dir on this site", t.id)),
         }
-    }
-
-    /// Nothing waits for a boot here.
-    fn restart(&self, t: &Target) -> Result<Vec<String>> {
-        self.start(t)
     }
 
     fn stop(&self, t: &Target) -> Result<Vec<String>> {
@@ -206,14 +160,6 @@ impl Driver for Host {
         })
     }
 
-    fn cp_in(&self, t: &Target, host: &Path, guest: &str) -> Result<()> {
-        cp(host, &self.guest(t, guest)?)
-    }
-
-    fn cp_out(&self, t: &Target, guest: &str, host: &Path) -> Result<()> {
-        cp(&self.guest(t, guest)?, host)
-    }
-
     fn ports(&self, _t: &Target) -> Result<Vec<Port>> {
         Ok(vec![])
     }
@@ -286,13 +232,6 @@ mod tests {
         let abs = tmp.path().to_string_lossy().into_owned();
         assert_eq!(pwd(&abs).unwrap().stdout(), format!("{abs}\n"));
         assert!(pwd("../x").is_err() && pwd("sub/../..").is_err() && pwd("").is_err());
-
-        fs::write(tmp.path().join("f"), "x").unwrap();
-        h.cp_in(&t, &tmp.path().join("f"), "g").unwrap();
-        h.cp_out(&t, "g", &tmp.path().join("back")).unwrap();
-        assert_eq!(fs::read_to_string(tmp.path().join("back")).unwrap(), "x");
-        assert!(h.cp_in(&t, &tmp.path().join("f"), "../escape").is_err());
-        assert!(h.cp_in(&t, &tmp.path().join("f"), "/abs").is_err());
         assert!(h.ports(&t).unwrap().is_empty());
 
         assert!(!h.stop(&t).unwrap().is_empty(), "says it stops nothing");

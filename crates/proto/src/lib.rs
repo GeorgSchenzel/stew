@@ -364,6 +364,9 @@ pub struct Listed {
     /// Its agents in the runtime, while it runs.
     #[serde(default)]
     pub agents: Vec<AgentInfo>,
+    /// From `status` and `info` only: its URLs, while its box runs (none on a host site).
+    #[serde(default)]
+    pub ports: Vec<Port>,
 }
 
 /// A message in a stew's inbox: `inbox/<name>.md` on its notes branch, a YAML front
@@ -403,6 +406,20 @@ pub struct AgentInfo {
     /// Its own word for what it does (OSC 7501: `working`, `idle`, `blocked`, …), else
     /// `running`.
     pub status: String,
+}
+
+/// A port of a stew and its URL (bento's proxy: `http://<port-or-alias>.<short id>.stew:<proxy
+/// port>/`, the same from the host and from inside the box).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Port {
+    /// Its name in a repo's `bento.yaml` (`ports: {web: 8080}`); none for a bare port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    pub port: u16,
+    /// The clone whose `bento.yaml` declares it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    pub url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

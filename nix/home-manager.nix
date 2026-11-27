@@ -106,15 +106,16 @@ in
     bento = {
       enable = lib.mkEnableOption ''
         stew's parts of bento's global config (`programs.bento.settings`): the `stew` channel,
-        the in-box client and hc as tools, the skills dir, `STEW_HUB`. Off by default: bento's
-        builder must be able to fetch `flake` (a tool it can't build fails every box's boot)'';
+        the in-box client and hc as tools, the skills dir, `STEW_HUB` (every cell of a box gets
+        them). Off by default: bento must be able to fetch and build `flake` (a tool it can't
+        build fails the box's boot)'';
       flake = lib.mkOption {
         type = lib.types.str;
         default = "github:GeorgSchenzel/stew/${self.rev or "master"}";
         defaultText = lib.literalExpression ''"github:GeorgSchenzel/stew/''${stew.rev}"'';
         description = ''
-          The flake bento's builder builds the box tools from (`#stew-box`, installed as
-          `stew`, and `#herdr-core`, hc), pinned: by default this flake's own rev.
+          The flake bento builds the box tools from (`#stew-box`, installed as `stew`, and
+          `#herdr-core`, hc), pinned: by default this flake's own rev.
         '';
       };
       hubSocket = lib.mkOption {

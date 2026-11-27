@@ -7,12 +7,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use stew_proto::{
-    AgentInfo, CreationInfo, DoneRecord, Here, Listed, LiveRepo, Reply, RepoRecord, Resolved,
+    AgentInfo, CreationInfo, DoneRecord, Here, Listed, LiveRepo, Port, Reply, RepoRecord, Resolved,
     StewMeta, Tracked,
 };
 
 use crate::catalog::Catalog;
-use crate::config::Config;
+use crate::config::{Config, DriverKind};
 use crate::daemon::{Hub, progress};
 use crate::driver::{self, BoxState, Driver, ExecOpts, Target};
 use crate::error::{Error, Result, fail};
@@ -335,7 +335,7 @@ impl Hub {
     }
 
     /// The driver's create, clones through `exec`, (reopen: the commit), the driver's
-    /// start (a restart when the clones' ports are pending), the runtime's connect. A failure up to the start removes the stew from the
+    /// start, the runtime's connect. A failure up to the start removes the stew from the
     /// site and records the creation as failed; one to connect is a warning (`stew start`
     /// connects again).
     #[allow(clippy::too_many_arguments)]
@@ -414,25 +414,8 @@ impl Hub {
                 )
                 .map_err(|e| fail!("recording the reopen failed: {e}"))?;
             }
-            // the clones' ports apply only at a boot (bento): one restart, before any agent
-            let mut w = Vec::new();
-            let pending = match driver.ports(&t) {
-                Ok(ports) => ports.iter().any(|p| p.pending),
-                Err(e) => {
-                    w.push(format!("the clones' ports: {e}"));
-                    false
-                }
-            };
-            w.extend(if pending {
-                progress(&format!(
-                    "{id}: restarting (its clones' ports apply at boot)"
-                ));
-                driver.restart(&t)?
-            } else {
-                progress(&format!("{id}: starting"));
-                driver.start(&t)?
-            });
-            Ok(w)
+            progress(&format!("{id}: starting"));
+            driver.start(&t)
         })();
         match made {
             Ok(more) => {
@@ -770,16 +753,16 @@ impl Hub {
             }
             Err(e) => warnings.push(format!("no snapshot: {e}")),
         }
-        progress(&format!("{id}: stopping"));
-        warnings.extend(driver.stop(&t)?);
-        // a stopped stew is off the runtime: no via retrying into a box that is off; `start`
-        // connects it again (its spaces and tabs live in its own core and come back). One
-        // still running (the host driver stops nothing) stays.
-        if !matches!(driver.state(&t), Ok(BoxState::Running))
+        // a stopped stew is off the runtime, taken off before it stops: its via would
+        // otherwise start a new core in a cell whose box still runs; `start` connects it
+        // again. The host driver stops nothing: its stews stay on it.
+        if driver.kind() != DriverKind::Host
             && let Err(e) = runtime::for_config(&config).disconnect(id)
         {
             warnings.push(format!("disconnecting {id} from the runtime: {e}"));
         }
+        progress(&format!("{id}: stopping"));
+        warnings.extend(driver.stop(&t)?);
         Ok(Reply::Done { warnings })
     }
 
@@ -857,7 +840,7 @@ impl Hub {
             .map(|t| (t.meta.id.as_str(), Some(t)))
             .chain(extra.iter().map(|id| (id.as_str(), None)))
             .collect();
-        let stews = self.listed(&config, &rows, &placed, &mut warnings);
+        let stews = self.listed(&config, &rows, &placed, false, &mut warnings);
         Ok(Reply::Listed {
             stews,
             creations: creation_infos(creations),
@@ -868,16 +851,17 @@ impl Hub {
     /// The rows for `ls`: open stews first, then closed ones (done, on no site), each most
     /// recent first. A
     /// stew on a site shows its driver's state (asked in parallel, never starting it),
-    /// one on none `removed` or `closed`.
+    /// one on none `removed` or `closed`. With `ports`, a running one its URLs too.
     fn listed(
         &self,
         config: &Config,
         rows: &[(&str, Option<&Tracked>)],
         placed: &BTreeMap<String, Placed>,
+        ports: bool,
         warnings: &mut Vec<String>,
     ) -> Vec<Listed> {
         let agents = self.agents(config, warnings);
-        let mut stews: Vec<Listed> = std::thread::scope(|s| {
+        let (mut stews, more): (Vec<Listed>, Vec<Option<String>>) = std::thread::scope(|s| {
             let jobs: Vec<_> = rows
                 .iter()
                 .map(|&(id, t)| {
@@ -885,11 +869,17 @@ impl Hub {
                     let agents = agents.get(id).cloned().unwrap_or_default();
                     s.spawn(move || {
                         let mut row = listed_row(id, t, p.map(|p| p.site.as_str()));
+                        let mut warning = None;
                         if let Some(p) = p {
-                            row.state = self.state_word(config, id, p);
+                            let (state, urls) = self.live(config, id, p, ports);
+                            row.state = state;
                             row.agents = agents;
+                            match urls {
+                                Ok(u) => row.ports = u,
+                                Err(e) => warning = Some(format!("{id}'s URLs: {e}")),
+                            }
                         }
-                        row
+                        (row, warning)
                     })
                 })
                 .collect();
@@ -901,11 +891,12 @@ impl Hub {
                         let p = placed.get(id).map(|p| p.site.as_str());
                         let mut row = listed_row(id, t, p);
                         row.state = "unreachable".into();
-                        row
+                        (row, None)
                     })
                 })
-                .collect()
+                .unzip()
         });
+        warnings.extend(more.into_iter().flatten());
         stews.sort_by(|a, b| {
             (a.state == "closed")
                 .cmp(&(b.state == "closed"))
@@ -916,14 +907,22 @@ impl Hub {
     }
 
     /// The driver's word for a stew on a site: `running`, `stopped`, ...; `unreachable`
-    /// when the driver can't say.
-    fn state_word(&self, config: &Config, id: &str, p: &Placed) -> String {
+    /// when the driver can't say. With `ports`, a running one's URLs (never starting it).
+    fn live(
+        &self,
+        config: &Config,
+        id: &str,
+        p: &Placed,
+        ports: bool,
+    ) -> (String, Result<Vec<Port>>) {
         let Ok((_, driver)) = self.driver(config, Some(&p.site)) else {
-            return "unreachable".into();
+            return ("unreachable".into(), Ok(vec![]));
         };
-        match driver.state(&target(id, &p.token)) {
-            Ok(s) => s.word().to_string(),
-            Err(_) => "unreachable".into(),
+        let t = target(id, &p.token);
+        match driver.state(&t) {
+            Ok(BoxState::Running) if ports => ("running".into(), driver.ports(&t)),
+            Ok(s) => (s.word().to_string(), Ok(vec![])),
+            Err(_) => ("unreachable".into(), Ok(vec![])),
         }
     }
 
@@ -955,6 +954,7 @@ impl Hub {
                 &config,
                 &[(id, tracked.as_ref())],
                 &BTreeMap::from([(id.to_string(), placed.clone())]),
+                true,
                 &mut warnings,
             )
             .pop()
@@ -1080,7 +1080,7 @@ impl Hub {
             .iter()
             .map(|t| (t.meta.id.as_str(), Some(t)))
             .collect();
-        let stews = self.listed(&config, &rows, &placed, &mut warnings);
+        let stews = self.listed(&config, &rows, &placed, false, &mut warnings);
         Ok(Reply::Listed {
             stews,
             creations: vec![],
@@ -1298,7 +1298,7 @@ impl Hub {
                     .map(|id| (id.as_str(), None)),
             )
             .collect();
-        let mut stews = self.listed(&config, &rows, &placed, &mut warnings);
+        let mut stews = self.listed(&config, &rows, &placed, true, &mut warnings);
         let done: BTreeSet<&str> = tracked
             .iter()
             .filter(|t| t.meta.is_done())
@@ -1549,6 +1549,7 @@ fn listed_row(id: &str, tracked: Option<&Tracked>, site: Option<&str>) -> Listed
         updated: tracked.map_or(0, |t| t.updated),
         readme: tracked.map(|t| t.readme.clone()).unwrap_or_default(),
         agents: vec![],
+        ports: vec![],
     }
 }
 
@@ -1579,8 +1580,8 @@ fn heads(look: &Look) -> BTreeMap<String, String> {
 fn placed_driver_word(config: &Config, site: &str) -> String {
     match config.site(Some(site)) {
         Ok((_, s)) => match s.driver {
-            crate::config::DriverKind::Bento => "bento".into(),
-            crate::config::DriverKind::Host => "host".into(),
+            DriverKind::Bento => "bento".into(),
+            DriverKind::Host => "host".into(),
         },
         Err(_) => "unknown".into(),
     }

@@ -41,6 +41,9 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct Site {
     pub driver: DriverKind,
+    /// bento: the box its stews are cells of (default `stews`, `DEFAULT_BOX`).
+    #[serde(default, rename = "box")]
+    pub box_name: Option<String>,
     /// bento: the command words that reach it (`ssh mac`), put before `bento`.
     #[serde(default)]
     pub via: Option<String>,
@@ -65,6 +68,16 @@ pub enum RuntimeKind {
 
 /// The site `new` uses when none is given and the config names none.
 pub const DEFAULT_SITE: &str = "desktop";
+
+/// The box of a bento site that names none.
+pub const DEFAULT_BOX: &str = "stews";
+
+impl Site {
+    /// bento: the box its stews are cells of.
+    pub fn box_name(&self) -> &str {
+        self.box_name.as_deref().unwrap_or(DEFAULT_BOX)
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
@@ -99,6 +112,7 @@ impl Config {
         self.sites.clone().unwrap_or_else(|| {
             let site = |driver| Site {
                 driver,
+                box_name: None,
                 via: None,
                 root: None,
             };
@@ -151,14 +165,15 @@ mod tests {
         assert_eq!(c.site(None).unwrap().1.driver, DriverKind::Bento);
         assert!(c.site(Some("nope")).is_err());
         let c: Config = serde_yaml::from_str(
-            "sites:\n  mac: {driver: bento, via: ssh mac}\n  h: {driver: host, root: /x}\nsite: h\n",
+            "sites:\n  mac: {driver: bento, via: ssh mac}\n  h: {driver: host, root: /x}\n  d: {driver: bento, box: dev}\nsite: h\n",
         )
         .unwrap();
         assert_eq!(c.site(None).unwrap().1.root.as_deref(), Some("/x"));
-        assert_eq!(
-            c.site(Some("mac")).unwrap().1.via.as_deref(),
-            Some("ssh mac")
-        );
+        let mac = c.site(Some("mac")).unwrap().1;
+        assert_eq!(mac.via.as_deref(), Some("ssh mac"));
+        // a site without `box:` (configs from before cells) gets the default box
+        assert_eq!(mac.box_name(), DEFAULT_BOX);
+        assert_eq!(c.site(Some("d")).unwrap().1.box_name(), "dev");
         assert!(c.site(Some("desktop")).is_err());
         assert!(serde_yaml::from_str::<Config>("sites: {a: {driver: nono}}").is_err());
         let c: Config = serde_yaml::from_str("runtime: none\n").unwrap();

@@ -176,6 +176,9 @@ fn run(cli: Cli) -> Result<(), Failure> {
                 for a in &stew.agents {
                     println!("agent   {}  {}  {}", a.address, a.program, a.status);
                 }
+                for p in &stew.ports {
+                    println!("url     {}", p.url);
+                }
                 Ok(())
             }
             other => Err(unexpected(other)),

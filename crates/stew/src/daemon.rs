@@ -380,33 +380,34 @@ impl Hub {
         }
     }
 
-    /// Where a stew's `new` goes: the default site (a stew names none), and a host site only
-    /// for a caller that is on one itself (a box never makes a stew outside a box).
+    /// Where a stew's `new` goes (a stew names no site): a stew in a box (a bento site) makes
+    /// it in the same box, any other the default site, and a host site only for a caller that
+    /// is on one itself (a box never makes a stew outside a box).
     fn site_for_stew(&self, config: &Config, caller: &str, asked: Option<&str>) -> Result<String> {
         if asked.is_some() {
             return Err(Error::Refused(
-                "a stew's `new` goes to the default site (no --site)".into(),
+                "a stew's `new` goes to its own box, else to the default site (no --site)".into(),
             ));
         }
+        let own = self
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .state
+            .stews
+            .get(caller)
+            .map(|p| p.site.clone())
+            .unwrap_or_default();
+        let own_driver = config.site(Some(&own)).ok().map(|(_, s)| s.driver);
+        // a stew in a box makes its stews in the same box
+        if own_driver == Some(DriverKind::Bento) {
+            return Ok(own);
+        }
         let (name, site) = config.site(None)?;
-        if site.driver == DriverKind::Host {
-            let own = self
-                .state
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .state
-                .stews
-                .get(caller)
-                .map(|p| p.site.clone())
-                .unwrap_or_default();
-            let on_host = config
-                .site(Some(&own))
-                .is_ok_and(|(_, s)| s.driver == DriverKind::Host);
-            if !on_host {
-                return Err(Error::Refused(format!(
-                    "the default site {name} is a host site: only a stew on a host site may make one there"
-                )));
-            }
+        if site.driver == DriverKind::Host && own_driver != Some(DriverKind::Host) {
+            return Err(Error::Refused(format!(
+                "the default site {name} is a host site: only a stew on a host site may make one there"
+            )));
         }
         Ok(name)
     }
@@ -683,20 +684,32 @@ mod tests {
             fs::write(
                 paths.config_file(),
                 format!(
-                    "site: {default}\nsites:\n  here: {{driver: host}}\n  box: {{driver: bento}}\n"
+                    "site: {default}\nsites:\n  here: {{driver: host}}\n  box: {{driver: bento}}\n  other: {{driver: bento, box: other}}\n"
                 ),
             )
             .unwrap()
         };
         config("here");
-        refused(new("boxed-0000", None), "host site");
         refused(new("boxed-0000", Some("box")), "default site");
         refused(new("hosted-0000", Some("here")), "default site");
         let c = Config::load(&paths).unwrap();
         assert_eq!(hub.site_for_stew(&c, "hosted-0000", None).unwrap(), "here");
-        config("box");
+        // a stew in a box makes its stews in the same box, whatever the default
+        assert_eq!(hub.site_for_stew(&c, "boxed-0000", None).unwrap(), "box");
+        config("other");
         let c = Config::load(&paths).unwrap();
         assert_eq!(hub.site_for_stew(&c, "boxed-0000", None).unwrap(), "box");
-        assert_eq!(hub.site_for_stew(&c, "hosted-0000", None).unwrap(), "box");
+        assert_eq!(hub.site_for_stew(&c, "hosted-0000", None).unwrap(), "other");
+        // one whose site is gone from the config: the default, never a host site
+        hub.state
+            .lock()
+            .unwrap()
+            .state
+            .stews
+            .get_mut("boxed-0000")
+            .unwrap()
+            .site = "gone".into();
+        config("here");
+        refused(new("boxed-0000", None), "host site");
     }
 }

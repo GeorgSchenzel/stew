@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use stew_proto::Port;
+
 use crate::config::{DriverKind, Site};
 use crate::error::{Result, fail};
 use crate::paths::Paths;
@@ -19,8 +21,15 @@ use crate::paths::Paths;
 #[derive(Debug, Clone)]
 pub struct Target {
     pub id: String,
-    /// Given at `create` (bento keeps it in its state; host adds it to every process).
+    /// Given at `create` (bento keeps it as the cell's env; host adds it to every process).
     pub env: Vec<(String, String)>,
+}
+
+/// The hc session of a stew's own core, in its env on every site (`HC_SESSION`): stews
+/// sharing a machine (the host, a box) each get a core of their own, which the hub's core
+/// (hc's default session) adds as a machine, and their agents' `hc` reaches it.
+pub fn hc_session(id: &str) -> String {
+    format!("stew-{id}")
 }
 
 /// A command line to run where the stew lives, from wherever the hub runs it.
@@ -130,15 +139,6 @@ impl BoxState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Port {
-    pub guest: u16,
-    /// Where the host reaches it; opaque (show or dial it, never derive it).
-    pub address: Option<String>,
-    /// Declared since the last boot: published at the next one (bento: `restart`).
-    pub pending: bool,
-}
-
 /// Which remotes that are local paths survive a `remove` (the pushed check counts only
 /// those): none in a box, those outside the root on the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,9 +162,6 @@ pub trait Driver: Send + Sync {
     fn create(&self, t: &Target) -> Result<String>;
     /// Starts it; a running one stays as it is. Warnings.
     fn start(&self, t: &Target) -> Result<Vec<String>>;
-    /// Stops and starts it, so what applies only at a boot applies (bento: pending ports);
-    /// what runs in it ends. A stopped one is just started. Warnings.
-    fn restart(&self, t: &Target) -> Result<Vec<String>>;
     /// Stops it. Warnings (a driver that can't stop says so).
     fn stop(&self, t: &Target) -> Result<Vec<String>>;
     /// Takes it off the site, everything in it; `force` also when its place is broken
@@ -187,11 +184,9 @@ pub trait Driver: Send + Sync {
         no_start: bool,
         timeout: Option<Duration>,
     ) -> Result<Output>;
-    /// Its root where it lives (bento: `/workspace`; host: the dir).
+    /// Its root where it lives (bento: `/workspace/<id>`; host: the dir).
     fn root(&self, t: &Target) -> Result<String>;
-    /// Copies a host file or dir into the stew (`guest` relative to the root) or out of it.
-    fn cp_in(&self, t: &Target, host: &Path, guest: &str) -> Result<()>;
-    fn cp_out(&self, t: &Target, guest: &str, host: &Path) -> Result<()>;
+    /// Its ports and their URLs, never starting it (host: none).
     fn ports(&self, t: &Target) -> Result<Vec<Port>>;
     fn local_remotes(&self) -> LocalRemotes;
 }
@@ -200,7 +195,7 @@ pub trait Driver: Send + Sync {
 /// in `STEW_HUB`; `client` the dir of the in-box client, put first on their `PATH`.
 pub fn for_site(site: &Site, paths: &Paths, hub: &str, client: Option<&Path>) -> Box<dyn Driver> {
     match site.driver {
-        DriverKind::Bento => Box::new(bento::Bento::new(site.via.as_deref())),
+        DriverKind::Bento => Box::new(bento::Bento::new(site.via.as_deref(), site.box_name())),
         DriverKind::Host => {
             let dir = site
                 .root

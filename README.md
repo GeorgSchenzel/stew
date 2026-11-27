@@ -1,11 +1,12 @@
 # stew
 
-Stews: workspaces of repo clones in a box (bento), tracked as branches of one artifacts
-repo. See the plan (`agents-in-forests-vy32:plan.md`, section stew) for the design.
+Stews: workspaces of repo clones in a box (bento), each in a cell of its own, tracked as
+branches of one artifacts repo. See the plan (`agents-in-forests-vy32:plan.md`, section stew) for the design.
 
 - `crates/proto`: the protocol, JSON lines over a unix socket, one request per connection.
 - `crates/stew`: the hub (`stew daemon`) and the host CLI, its client. Drivers in
-  `src/driver/` (the trait; `host`, `bento` against bento's contracts.md v2); the commands in
+  `src/driver/` (the trait; `host`, `bento`: cells of one box, against bento's CELLS.md on
+  top of contracts.md v2); the commands in
   `src/ops.rs`; what runs where a stew lives (clones, the pushed check, stew's commit in
   `notes/`) in `src/scripts/*.sh`, run through the driver's `exec`.
 - `crates/box`: the in-box client (bin `stew-box`, installed into boxes as `stew`, and in the
@@ -20,7 +21,9 @@ repo. See the plan (`agents-in-forests-vy32:plan.md`, section stew) for the desi
   session, the one herdr-app uses) gets each stew as a machine, via `stew exec <id>
   --no-start -- sh -c`, with one herdr space: a shell `stew-shell` at the root labelled
   `herdr.space=stew`/`herdr.tab=shell`, and each agent stew starts a tab of it (`herdr.tab=
-  <name>`); a host stew has its own hc session `stew-<id>`. `src/agent.rs`: the agents' command lines.
+  <name>`); every stew has its own hc session `stew-<id>` (`HC_SESSION` in a host stew's
+  processes and in a cell's env), so stews sharing a machine have a core each. `src/agent.rs`:
+  the agents' command lines.
 - `src/transcripts.rs`: sessions export (`src/scripts/export.sh`, run through `exec`: claude's
   jsonl under `~/.claude/projects/`, opencode's `session list`/`export`, only sessions under
   the stew's root) into the hub's checkout of the transcripts repo,
@@ -70,7 +73,11 @@ its recorded branches' heads). `close` is `remove` plus done (note `closed` by d
 `open` reopens a done stew (on its site already: only that). An old `state: closed` reads
 as done on its `closed:` date. `status` groups every stew: done; waiting (a need not done,
 or a child not done, also while its agents work); in progress (started); ready (not
-started); each with its agents and its status line, the last notes commit's subject.
+started); each with its agents and its status line, the last notes commit's subject, and
+under it the URLs of a stew's named ports while its box runs (`--json`: `ports: [{alias, port, repo, url}]`; also
+in a stew's `info`). A URL is `http://<port-or-alias>.<short id>.stew:<proxy port>/`, the
+same from the host and from inside the box (bento's proxy; aliases from `ports:` in a repo's
+`bento.yaml`); host stews have none.
 
 Inbox: `inbox/<YYYY-MM-DD-HHMM>-<sender>.md` on a stew's notes branch (sender: a stew's
 short id, or the host's `$USER`; `-2`… when taken), a front matter `from`, `date` (UTC),
@@ -90,8 +97,15 @@ short form in use). Long commands print their steps on stderr (`stew: <id>: …`
 protocol's `Progress` lines, which the daemon also logs).
 
 Sites (`sites:` in config.yaml; default `desktop: {driver: bento}`, `desktop-host: {driver:
-host}`; `site:` picks the default): `{driver: bento, via: ssh mac}`, `{driver: host, root:
-~/projects/stews}`.
+host}`; `site:` picks the default): `{driver: bento, box: stews, via: ssh mac}`, `{driver:
+host, root: ~/projects/stews}`. A bento site is one box (`box:`, default `stews`), every stew
+on it a cell of that box named by its id (`bento cell create <box> <id> -e STEW_TOKEN=… -e
+HC_SESSION=stew-<id>`), its root `/workspace/<id>`; `exec`, `enter` and the hub's own commands
+go through `bento exec|enter <box> --cell <id>`. stew never makes the box: `bento create
+<box>` first (its disk size is fixed then); a stopped box is booted by creating a stew in it,
+`start` and `exec`. `stop` stops the stew's cell (what runs in it), never the box; `remove`
+removes the cell (`bento cell rm --force`, after stew's own pushed check). A stew in a box makes
+its stews in the same box (`new` from a stew); others' go to the default site.
 
 Units: `stew.socket` and `stew.service` (always on from login, socket-activated too; `services.stew.idleExit` brings back an idle exit), `stew-hc.service`
 (the hub's hc core, always on) and `stew-hourly.timer` (`stew export --all`, then `stew
@@ -102,7 +116,7 @@ hc). They name store paths only: ExecStart, and PATH from stew's own tools plus
 command-line tools, by default) and `extraPackages` (bento's package when `programs.bento` is
 enabled; a git helper the git config names without a path). `nix flake check` evaluates the
 module and refuses profile paths in them. With bento's module imported, `services.stew.bento.enable`
-(off by default: bento's builder must be able to fetch the flake) adds stew's parts to `programs.bento.settings`: the `stew` channel to
+(off by default: bento must be able to fetch and build the flake) adds stew's parts to `programs.bento.settings`: the `stew` channel to
 `%t/stew/box.sock` (`bento.hubSocket`, default `/run/user/1000/stew/box.sock`), the tools
 `stew` (`#stew-box`) and `hc` (`#herdr-core`) from `bento.flake` (this flake at its rev), the
 skills dir copied (at each boot) to `~/.claude/skills` and `~/.config/opencode/skills`, and `STEW_HUB`.

@@ -104,7 +104,7 @@ const GROUPS: [(&str, &str); 4] = [
 
 /// `stew status`: under each group's heading a line per stew: title, short id, where it is,
 /// its agents (`no agents` on a site), and its status line (the last notes commit; a done
-/// one's date and note; a waiting one's what it waits for first).
+/// one's date and note; a waiting one's what it waits for first); under it, its URLs.
 pub fn status(stews: &[Listed]) -> String {
     let rows: Vec<[String; 5]> = stews
         .iter()
@@ -156,13 +156,16 @@ pub fn status(stews: &[Listed]) -> String {
         }
         out.push_str(heading);
         out.push('\n');
-        for (_, r) in lines {
+        for (t, r) in lines {
             let line = format!(
                 "  {:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {}",
                 r[0], r[1], r[2], r[3], r[4]
             );
             out.push_str(line.trim_end());
             out.push('\n');
+            for p in &t.ports {
+                out.push_str(&format!("    {}\n", p.url));
+            }
         }
     }
     printable(&out)
@@ -212,6 +215,21 @@ mod tests {
         assert_eq!(
             super::printable("a\x1b]52;c;eA==\x07b\u{9b}2Jc\x7f\td\ne"),
             "a]52;c;eA==b2Jcd\ne"
+        );
+    }
+
+    #[test]
+    fn status_lists_urls() {
+        let stew: crate::Listed = serde_json::from_str(
+            r#"{"id": "a-k3fq", "title": "A", "site": "desktop", "state": "running",
+                "updated": 0, "subject": "s", "group": "ready",
+                "ports": [{"alias": "web", "port": 8080, "repo": "app",
+                           "url": "http://web.k3fq.stew:7080/"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            super::status(&[stew]),
+            "Ready\n  A  k3fq  desktop running  no agents  s\n    http://web.k3fq.stew:7080/\n"
         );
     }
 }

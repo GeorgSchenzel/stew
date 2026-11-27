@@ -4,15 +4,20 @@ description: Stews are workspaces of repo clones in a sandbox. Use to list or st
   hand work to a new stew, read another stew's notes, or add a repo.
 ---
 `stew` here is this system's CLI, not the binary installer of the same name.
-You are in a stew: a dir of writable repo clones plus `notes/`, usually in a sandbox
-(box) of its own; `stew info` says which.
+You are in a stew: a dir of writable repo clones plus `notes/`, usually in a cell of a
+sandbox (box) shared with other stews, with its own network and docker; `stew info` says
+which.
 
 - `notes/` is this stew's own record (plans, findings, anything worth keeping). It is a
   git checkout: commit and push it like code. Its `stew.yaml` belongs to stew; leave it.
 - Repos: plain git. Branch, commit, push as the work needs; pushing is how work leaves the box.
-- `stew info`: this stew. `stew repos`: repos you can clone in (`git clone <url>`;
-  its declared ports are published at the box's next boot (`stew stop` + `stew start`),
-  which a human does).
+- `stew info`: this stew, with its URLs. `stew repos`: repos you can clone in (`git clone
+  <url>`).
+- Ports: a server in this stew listening on `127.0.0.1` (or on all addresses) is reachable
+  at `http://<port>.<short id>.stew:<proxy port>/`, the same URL from the host and from
+  inside the box; name a port in a repo's `bento.yaml` (`ports: {web: 8080}`) to use
+  `http://web.<short id>.stew:<proxy port>/`. Nothing to restart; `stew info` lists the
+  named ones.
 - `stew new <repos…> --title <t> [--branch[=name]] [--base b] [--brief f [--start]]
   [--agent a] [--model m]`: a new stew started from this one; prints its id. With
   `--brief`, the file becomes its `notes/BRIEF.md`; with `--start`, an agent begins on it.

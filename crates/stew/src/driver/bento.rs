@@ -1,64 +1,53 @@
-//! The bento driver, written against bento's `contracts.md` (v2): a box per stew, named by
-//! the stew's id, `/workspace` as its root. Reached with `bento …`, or `<via> bento …`
-//! (e.g. `ssh mac`), whose arguments are then shell-quoted (ssh joins them into one line).
-//! Unit tests cover its command lines and parsing; verified against the real bento in B5
-//! (work-stew.md).
+//! The bento driver, against bento's cells (`CELLS.md`, on top of `contracts.md` v2): a site
+//! is one box, each stew a cell of it named by the stew's id, its root `/workspace/<id>`.
+//! Reached with `bento …`, or `<via> bento …` (e.g. `ssh mac`), whose arguments are then
+//! shell-quoted (ssh joins them into one line).
+//!
+//! The box itself is made by hand (`bento create <box>`: its data disk's size is fixed
+//! then); a stopped one is booted by `cell create`, `start` and an `exec` without
+//! `--no-start`. Stopping a stew stops its cell, never the box. Unit tests cover its
+//! command lines and parsing, against a stand-in bento.
 
-use std::path::Path;
 use std::time::Duration;
 
 use serde::Deserialize;
 
 use super::{
-    BoxState, Driver, ExecOpts, Launch, LocalRemotes, Output, Port, Status, Target, run,
-    shell_quote,
+    BoxState, Driver, ExecOpts, Launch, LocalRemotes, Output, Port, Status, Target, hc_session,
+    run, shell_quote,
 };
 use crate::config::DriverKind;
-use crate::error::{Result, fail};
+use crate::error::{Error, Result, fail};
 use crate::id;
 
-/// The box's root.
-pub const ROOT: &str = "/workspace";
+/// Where the box keeps its cells' dirs.
+pub const WORKSPACE: &str = "/workspace";
 
-// bento's exit codes (contracts.md, Exit codes)
-const NO_SUCH_BOX: i32 = 121;
+// bento's exit codes (contracts.md, Exit codes; CELLS.md)
+const NO_SUCH: i32 = 121;
 const NOT_RUNNING: i32 = 122;
 const EXISTS: i32 = 123;
 
 pub struct Bento {
     via: Vec<String>,
+    /// The box every stew of the site is a cell of.
+    box_name: String,
 }
 
+/// A line of `bento cell ls <box> --json`.
 #[derive(Deserialize)]
-struct LsJson {
-    boxes: Vec<LsBox>,
-}
-
-#[derive(Deserialize)]
-struct LsBox {
+struct CellJson {
     name: String,
     state: String,
 }
 
-#[derive(Deserialize)]
-struct PortsJson {
-    ports: Vec<PortJson>,
-}
-
-#[derive(Deserialize)]
-struct PortJson {
-    guest: u16,
-    address: Option<String>,
-    #[serde(default)]
-    state: String,
-}
-
 impl Bento {
-    pub fn new(via: Option<&str>) -> Self {
+    pub fn new(via: Option<&str>, box_name: &str) -> Self {
         Bento {
             via: via
                 .map(|v| v.split_whitespace().map(String::from).collect())
                 .unwrap_or_default(),
+            box_name: box_name.to_string(),
         }
     }
 
@@ -109,14 +98,25 @@ impl Bento {
         ))
     }
 
-    /// `bento <args>`, which must succeed; returns stdout and its warnings.
-    fn ok<S: AsRef<str>>(&self, args: &[S], what: &str, id: &str) -> Result<(String, Vec<String>)> {
-        let (code, out, err) = self.bento(args, None)?;
-        match code {
-            0 => Ok((out, warnings(&err))),
-            NO_SUCH_BOX => Err(fail!("{what} {id}: no such box")),
-            _ => Err(fail!("{what} {id}: {} (bento exit {code})", message(&err))),
-        }
+    /// The stew's root in the box.
+    fn root_of(&self, t: &Target) -> Result<String> {
+        id::check(&t.id)?;
+        Ok(format!("{WORKSPACE}/{}", t.id))
+    }
+
+    /// What `cell create` refuses for a missing box: bento says so, stew doesn't make one.
+    fn no_box(&self) -> Error {
+        fail!(
+            "box {b} does not exist: make it with `bento create {b}` (its disk size is fixed then)",
+            b = self.box_name
+        )
+    }
+
+    /// The cell's env: the stew's, and its own hc session.
+    fn cell_env(&self, t: &Target) -> Vec<(String, String)> {
+        let mut env = t.env.clone();
+        env.push(("HC_SESSION".into(), hc_session(&t.id)));
+        env
     }
 }
 
@@ -138,35 +138,31 @@ fn message(stderr: &str) -> String {
     }
 }
 
+/// A cell's state from `bento cell ls <box> --json`: `up` is running, `down` (its box is
+/// not running) stopped.
 pub fn parse_state(ls_json: &str, name: &str) -> Result<BoxState> {
-    let ls: LsJson = serde_json::from_str(ls_json).map_err(|e| fail!("bento ls --json: {e}"))?;
-    Ok(match ls.boxes.into_iter().find(|b| b.name == name) {
+    let cells: Vec<CellJson> =
+        serde_json::from_str(ls_json).map_err(|e| fail!("bento cell ls --json: {e}"))?;
+    Ok(match cells.into_iter().find(|c| c.name == name) {
         None => BoxState::Missing,
-        Some(b) => match b.state.as_str() {
-            "running" => BoxState::Running,
-            "stopped" => BoxState::Stopped,
+        Some(c) => match c.state.as_str() {
+            "up" => BoxState::Running,
+            "down" => BoxState::Stopped,
             other => BoxState::Other(other.to_string()),
         },
     })
 }
 
+/// `bento cell ports <box> <cell> --json`.
 pub fn parse_ports(json: &str) -> Result<Vec<Port>> {
-    let p: PortsJson = serde_json::from_str(json).map_err(|e| fail!("bento ports --json: {e}"))?;
-    Ok(p.ports
-        .into_iter()
-        .map(|p| Port {
-            guest: p.guest,
-            address: p.address,
-            pending: p.state == "pending",
-        })
-        .collect())
+    serde_json::from_str(json).map_err(|e| fail!("bento cell ports --json: {e}"))
 }
 
 /// What an exec's exit code means. bento's 121 and 122 can't be told apart from the
-/// command's own, so they count only when `ls --json` confirms them (`state`).
+/// command's own, so they count only when `cell ls --json` confirms them (`state`).
 pub fn classify(code: i32, no_start: bool, state: impl FnOnce() -> Result<BoxState>) -> Status {
     match code {
-        NO_SUCH_BOX | NOT_RUNNING => match state() {
+        NO_SUCH | NOT_RUNNING => match state() {
             Ok(BoxState::Missing) => Status::NoBox,
             Ok(BoxState::Running) => Status::Exited(code),
             Ok(_) if code == NOT_RUNNING && no_start => Status::NotRunning,
@@ -182,67 +178,113 @@ impl Driver for Bento {
     }
 
     fn create(&self, t: &Target) -> Result<String> {
-        id::check(&t.id)?;
-        let mut args = vec!["create".to_string(), t.id.clone()];
-        for (k, v) in &t.env {
+        let root = self.root_of(t)?;
+        let mut args = vec![
+            "cell".to_string(),
+            "create".into(),
+            self.box_name.clone(),
+            t.id.clone(),
+        ];
+        for (k, v) in self.cell_env(t) {
             args.push("-e".into());
             args.push(format!("{k}={v}"));
         }
         args.push("--json".into());
         let (code, _, err) = self.bento(&args, None)?;
         match code {
-            0 => Ok(ROOT.into()),
-            EXISTS => Err(fail!("a box named {} already exists", t.id)),
+            0 => Ok(root),
+            EXISTS => Err(fail!(
+                "a cell named {} already exists in box {}",
+                t.id,
+                self.box_name
+            )),
+            NO_SUCH => Err(self.no_box()),
             _ => Err(fail!(
-                "bento create {}: {} (exit {code})",
+                "bento cell create {} {}: {} (exit {code})",
+                self.box_name,
                 t.id,
                 message(&err)
             )),
         }
     }
 
+    /// Boots the box (a running one stays as it is), then makes sure the cell is there.
     fn start(&self, t: &Target) -> Result<Vec<String>> {
-        Ok(self
-            .ok(&["start", &t.id, "--json"], "bento start", &t.id)?
-            .1)
-    }
-
-    fn restart(&self, t: &Target) -> Result<Vec<String>> {
-        Ok(self
-            .ok(&["restart", &t.id, "--json"], "bento restart", &t.id)?
-            .1)
-    }
-
-    fn stop(&self, t: &Target) -> Result<Vec<String>> {
-        Ok(self.ok(&["stop", &t.id], "bento stop", &t.id)?.1)
-    }
-
-    fn remove(&self, t: &Target, force: bool) -> Result<()> {
-        let mut args = vec!["rm", &t.id];
-        if force {
-            args.push("--force");
-        }
-        let (code, _, err) = self.bento(&args, None)?;
+        id::check(&t.id)?;
+        let (code, _, err) = self.bento(&["start", &self.box_name, "--json"], None)?;
         match code {
-            0 | NO_SUCH_BOX => Ok(()),
-            _ => Err(fail!("bento rm {}: {} (exit {code})", t.id, message(&err))),
+            0 => {}
+            NO_SUCH => return Err(self.no_box()),
+            _ => {
+                return Err(fail!(
+                    "bento start {}: {} (exit {code})",
+                    self.box_name,
+                    message(&err)
+                ));
+            }
+        }
+        if self.state(t)? == BoxState::Missing {
+            return Err(fail!("stew {} has no cell in box {}", t.id, self.box_name));
+        }
+        Ok(warnings(&err))
+    }
+
+    /// Stops what runs in the cell; the box and the other cells keep running.
+    fn stop(&self, t: &Target) -> Result<Vec<String>> {
+        id::check(&t.id)?;
+        let (code, _, err) = self.bento(&["cell", "stop", &self.box_name, &t.id], None)?;
+        match code {
+            // a box that is not running runs nothing of the cell
+            0 | NOT_RUNNING => Ok(warnings(&err)),
+            _ => Err(fail!(
+                "bento cell stop {} {}: {} (exit {code})",
+                self.box_name,
+                t.id,
+                message(&err)
+            )),
+        }
+    }
+
+    /// `--force` always: whether everything is pushed is stew's check, done before, and
+    /// what still runs in the cell (its dockerd, dev servers) goes with it.
+    fn remove(&self, t: &Target, _force: bool) -> Result<()> {
+        id::check(&t.id)?;
+        let (code, _, err) = self.bento(&["cell", "rm", &self.box_name, &t.id, "--force"], None)?;
+        match code {
+            0 | NO_SUCH => Ok(()),
+            _ => Err(fail!(
+                "bento cell rm {} {}: {} (exit {code})",
+                self.box_name,
+                t.id,
+                message(&err)
+            )),
         }
     }
 
     fn state(&self, t: &Target) -> Result<BoxState> {
-        let (code, out, err) = self.bento(&["ls", "--json"], Some(Duration::from_secs(20)))?;
-        if code != 0 {
-            return Err(fail!("bento ls: {} (exit {code})", message(&err)));
+        let (code, out, err) = self.bento(
+            &["cell", "ls", &self.box_name, "--json"],
+            Some(Duration::from_secs(20)),
+        )?;
+        match code {
+            0 => parse_state(&out, &t.id),
+            // no box: none of its cells exists
+            NO_SUCH => Ok(BoxState::Missing),
+            _ => Err(fail!("bento cell ls: {} (exit {code})", message(&err))),
         }
-        parse_state(&out, &t.id)
     }
 
     fn launch(&self, t: &Target, argv: &[String], opts: &ExecOpts) -> Result<Launch> {
-        id::check(&t.id)?;
+        let root = self.root_of(t)?;
         if argv.is_empty() {
             return Err(fail!("no command"));
         }
-        let mut args = vec!["exec".to_string()];
+        let mut args = vec![
+            "exec".to_string(),
+            self.box_name.clone(),
+            "--cell".into(),
+            t.id.clone(),
+        ];
         if opts.no_start {
             args.push("--no-start".into());
         }
@@ -258,10 +300,9 @@ impl Driver for Bento {
             args.push(if cwd.starts_with('/') {
                 cwd.clone()
             } else {
-                format!("{ROOT}/{cwd}")
+                format!("{root}/{cwd}")
             });
         }
-        args.push(t.id.clone());
         args.push("--".into());
         args.extend(argv.iter().cloned());
         Ok(Launch {
@@ -273,9 +314,12 @@ impl Driver for Bento {
     }
 
     fn enter(&self, t: &Target) -> Result<Launch> {
-        id::check(&t.id)?;
+        let root = self.root_of(t)?;
         Ok(Launch {
-            argv: self.argv_tty(&["enter", &t.id], true),
+            argv: self.argv_tty(
+                &["enter", &self.box_name, "--cell", &t.id, "-w", &root],
+                true,
+            ),
             cwd: None,
             env: vec![],
             path: vec![],
@@ -306,42 +350,21 @@ impl Driver for Bento {
         })
     }
 
-    fn cp_in(&self, t: &Target, host: &Path, guest: &str) -> Result<()> {
-        if !self.via.is_empty() {
-            return Err(fail!("cp to a bento behind `via` is not supported"));
-        }
-        guest_path(guest)?;
-        let host = host.to_string_lossy();
-        self.ok(
-            &["cp", &host, &format!("{}:{ROOT}/{guest}", t.id)],
-            "bento cp",
-            &t.id,
-        )
-        .map(|_| ())
-    }
-
-    fn cp_out(&self, t: &Target, guest: &str, host: &Path) -> Result<()> {
-        if !self.via.is_empty() {
-            return Err(fail!("cp from a bento behind `via` is not supported"));
-        }
-        guest_path(guest)?;
-        let host = host.to_string_lossy();
-        self.ok(
-            &["cp", &format!("{}:{ROOT}/{guest}", t.id), &host],
-            "bento cp",
-            &t.id,
-        )
-        .map(|_| ())
-    }
-
+    /// Never boots the box (bento lists nothing then).
     fn ports(&self, t: &Target) -> Result<Vec<Port>> {
-        let (out, _) = self.ok(&["ports", &t.id, "--json"], "bento ports", &t.id)?;
-        parse_ports(&out)
+        id::check(&t.id)?;
+        let (code, out, err) = self.bento(
+            &["cell", "ports", &self.box_name, &t.id, "--json"],
+            Some(Duration::from_secs(20)),
+        )?;
+        match code {
+            0 => parse_ports(&out),
+            _ => Err(fail!("bento cell ports: {} (exit {code})", message(&err))),
+        }
     }
 
     fn root(&self, t: &Target) -> Result<String> {
-        id::check(&t.id)?;
-        Ok("/workspace".into())
+        self.root_of(t)
     }
 
     fn local_remotes(&self) -> LocalRemotes {
@@ -349,26 +372,11 @@ impl Driver for Bento {
     }
 }
 
-/// A path for `cp`, relative to the root: plain components only (as the host driver's).
-fn guest_path(guest: &str) -> Result<()> {
-    let ok = !guest.is_empty()
-        && Path::new(guest).components().all(|c| {
-            matches!(
-                c,
-                std::path::Component::Normal(_) | std::path::Component::CurDir
-            )
-        });
-    if ok {
-        Ok(())
-    } else {
-        Err(fail!(
-            "'{guest}': a path relative to the stew root, without '..'"
-        ))
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
     use super::*;
 
     fn target() -> Target {
@@ -380,7 +388,7 @@ mod tests {
 
     #[test]
     fn command_lines() {
-        let b = Bento::new(None);
+        let b = Bento::new(None, "dev");
         let t = target();
         let argv = ["sh".to_string(), "-c".into(), "echo 'a b'".into()];
         let l = b
@@ -400,9 +408,11 @@ mod tests {
             [
                 "bento",
                 "exec",
+                "dev",
+                "--cell",
+                "port-forwarding-k3fq",
                 "--no-start",
                 "-i",
-                "port-forwarding-k3fq",
                 "--",
                 "sh",
                 "-c",
@@ -411,28 +421,37 @@ mod tests {
         );
         assert_eq!(
             b.enter(&t).unwrap().argv,
-            ["bento", "enter", "port-forwarding-k3fq"]
+            [
+                "bento",
+                "enter",
+                "dev",
+                "--cell",
+                "port-forwarding-k3fq",
+                "-w",
+                "/workspace/port-forwarding-k3fq"
+            ]
         );
+        assert_eq!(b.root(&t).unwrap(), "/workspace/port-forwarding-k3fq");
 
-        // a dir: relative to /workspace, or absolute; never '..'
+        // a dir: relative to the stew's root, or absolute; never '..'
         let opts = |cwd: &str| ExecOpts {
             cwd: Some(cwd.into()),
+            tty: true,
             ..ExecOpts::default()
         };
         let w = |cwd: &str| {
             b.launch(&t, &argv, &opts(cwd))
-                .map(|l| l.argv[2..4].to_vec())
+                .map(|l| l.argv[5..8].to_vec())
         };
-        assert_eq!(w("a/b").unwrap(), ["-w", "/workspace/a/b"]);
-        assert_eq!(w("/root/.claude").unwrap(), ["-w", "/root/.claude"]);
+        assert_eq!(
+            w("a/b").unwrap(),
+            ["-t", "-w", "/workspace/port-forwarding-k3fq/a/b"]
+        );
+        assert_eq!(w("/root/.claude").unwrap(), ["-t", "-w", "/root/.claude"]);
         assert!(w("../etc").is_err() && w("").is_err());
-        for bad in ["../x", "/abs", "a/../../x", ""] {
-            assert!(b.cp_in(&t, Path::new("/tmp/f"), bad).is_err(), "{bad}");
-            assert!(b.cp_out(&t, bad, Path::new("/tmp/f")).is_err(), "{bad}");
-        }
 
         // behind ssh, everything after `via` is one shell line's words
-        let b = Bento::new(Some("ssh  mac"));
+        let b = Bento::new(Some("ssh  mac"), "dev");
         let l = b.launch(&t, &argv, &ExecOpts::default()).unwrap();
         assert_eq!(
             l.argv,
@@ -441,6 +460,8 @@ mod tests {
                 "mac",
                 "bento",
                 "exec",
+                "dev",
+                "--cell",
                 "port-forwarding-k3fq",
                 "--",
                 "sh",
@@ -458,58 +479,52 @@ mod tests {
             b.launch(&t, &argv, &tty).unwrap().argv[..3],
             ["ssh", "-t", "mac"]
         );
-        assert!(
-            b.launch(
-                &Target {
-                    id: "../x".into(),
-                    env: vec![]
-                },
-                &argv,
-                &ExecOpts::default()
-            )
-            .is_err()
-        );
+        let bad = Target {
+            id: "../x".into(),
+            env: vec![],
+        };
+        assert!(b.launch(&bad, &argv, &ExecOpts::default()).is_err());
+        assert!(b.enter(&bad).is_err() && b.root(&bad).is_err());
     }
 
     #[test]
     fn parses_ls_and_ports() {
-        let ls = r#"{"boxes": [
-            {"name": "a-k3fq", "state": "running", "config_changed": false, "new": 1},
-            {"name": "b-k3fq", "state": "stopped", "config_changed": true},
-            {"name": "c-k3fq", "state": "creating", "config_changed": false}]}"#;
+        let ls = r#"[
+            {"name": "a-k3fq", "dir": "/workspace/a-k3fq", "state": "up"},
+            {"name": "b-k3fq", "dir": "/workspace/b-k3fq", "state": "down"},
+            {"name": "c-k3fq", "dir": "/workspace/c-k3fq", "state": "odd"}]"#;
         assert_eq!(parse_state(ls, "a-k3fq").unwrap(), BoxState::Running);
         assert_eq!(parse_state(ls, "b-k3fq").unwrap(), BoxState::Stopped);
         assert_eq!(
             parse_state(ls, "c-k3fq").unwrap(),
-            BoxState::Other("creating".into())
+            BoxState::Other("odd".into())
         );
         assert_eq!(parse_state(ls, "d-k3fq").unwrap(), BoxState::Missing);
+        assert_eq!(parse_state("[]", "a-k3fq").unwrap(), BoxState::Missing);
         assert!(parse_state("bento: oops", "a").is_err());
 
-        let ports = r#"{"box": "x", "running": true, "ports": [
-          {"guest": 5173, "address": "127.77.0.5:5173", "state": "published"},
-          {"guest": 8080, "address": null, "state": "busy"},
-          {"guest": 3000, "address": null, "state": "pending"}]}"#;
+        let ports = r#"[
+          {"alias": "web", "port": 8080, "repo": "app", "url": "http://web.k3fq.stew:7080/"},
+          {"alias": null, "port": 5173, "repo": "app", "url": "http://5173.k3fq.stew:7080/"}]"#;
         assert_eq!(
             parse_ports(ports).unwrap(),
             [
                 Port {
-                    guest: 5173,
-                    address: Some("127.77.0.5:5173".into()),
-                    pending: false
+                    alias: Some("web".into()),
+                    port: 8080,
+                    repo: Some("app".into()),
+                    url: "http://web.k3fq.stew:7080/".into()
                 },
                 Port {
-                    guest: 8080,
-                    address: None,
-                    pending: false
-                },
-                Port {
-                    guest: 3000,
-                    address: None,
-                    pending: true
+                    alias: None,
+                    port: 5173,
+                    repo: Some("app".into()),
+                    url: "http://5173.k3fq.stew:7080/".into()
                 }
             ]
         );
+        assert!(parse_ports("[]").unwrap().is_empty());
+        assert!(parse_ports("{}").is_err());
     }
 
     #[test]
@@ -520,7 +535,7 @@ mod tests {
             classify(122, true, st(BoxState::Stopped)),
             Status::NotRunning
         );
-        // the command itself exited 122 on a running box
+        // the command itself exited 122 in a cell of a running box
         assert_eq!(
             classify(122, true, st(BoxState::Running)),
             Status::Exited(122)
@@ -539,8 +554,193 @@ mod tests {
     #[test]
     fn warnings_from_stderr() {
         assert_eq!(
-            warnings("bento: warning: port 8080 busy\nbento: other\n"),
-            ["bento: port 8080 busy"]
+            warnings("bento: warning: disk 90% full\nbento: other\n"),
+            ["bento: disk 90% full"]
         );
+    }
+
+    /// A stand-in bento, reached as `via`: it logs each call's words (after `bento`) as a
+    /// line, and answers `cell <sub>` (or `<cmd>`) from the files `<key>.out`, `<key>.err`
+    /// and `<key>.code` in its dir.
+    struct Fake {
+        dir: tempfile::TempDir,
+    }
+
+    impl Fake {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let script = dir.path().join("fake");
+            fs::write(
+                &script,
+                r#"#!/bin/sh
+d=$(dirname "$0")
+shift
+printf '%s\n' "$*" >>"$d/log"
+case $1 in cell) k=cell-$2 ;; *) k=$1 ;; esac
+[ -f "$d/$k.out" ] && cat "$d/$k.out"
+[ -f "$d/$k.err" ] && cat "$d/$k.err" >&2
+exit "$(cat "$d/$k.code" 2>/dev/null || echo 0)"
+"#,
+            )
+            .unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+            Fake { dir }
+        }
+
+        fn path(&self) -> PathBuf {
+            self.dir.path().to_path_buf()
+        }
+
+        fn bento(&self) -> Bento {
+            Bento::new(Some(self.path().join("fake").to_str().unwrap()), "dev")
+        }
+
+        fn answer(&self, key: &str, code: i32, out: &str, err: &str) {
+            let p = |ext: &str| self.path().join(format!("{key}.{ext}"));
+            fs::write(p("code"), code.to_string()).unwrap();
+            fs::write(p("out"), out).unwrap();
+            fs::write(p("err"), err).unwrap();
+        }
+
+        /// The calls since the last look.
+        fn calls(&self) -> Vec<String> {
+            let log = self.path().join("log");
+            let text = fs::read_to_string(&log).unwrap_or_default();
+            let _ = fs::remove_file(&log);
+            text.lines().map(String::from).collect()
+        }
+    }
+
+    fn ls_with(state: &str) -> String {
+        format!(
+            r#"[{{"name": "port-forwarding-k3fq", "dir": "/workspace/port-forwarding-k3fq", "state": "{state}"}}]"#
+        )
+    }
+
+    #[test]
+    fn against_a_stand_in() {
+        let f = Fake::new();
+        let b = f.bento();
+        let t = target();
+        let id = "port-forwarding-k3fq";
+
+        // create: a cell of the site's box, the stew's env and its own hc session
+        assert_eq!(b.create(&t).unwrap(), format!("/workspace/{id}"));
+        assert_eq!(
+            f.calls(),
+            [format!(
+                "cell create dev {id} -e STEW_TOKEN=t0k -e HC_SESSION=stew-{id} --json"
+            )]
+        );
+        f.answer("cell-create", 123, "", "bento: cell exists\n");
+        let e = b.create(&t).unwrap_err().to_string();
+        assert!(e.contains("already exists in box dev"), "{e}");
+        // no box: stew doesn't make one, it says how
+        f.answer("cell-create", 121, "", "bento: no such box dev\n");
+        let e = b.create(&t).unwrap_err().to_string();
+        assert!(e.contains("`bento create dev`"), "{e}");
+        f.answer("cell-create", 125, "", "bento: disk full\n");
+        let e = b.create(&t).unwrap_err().to_string();
+        assert!(e.contains("disk full (exit 125)"), "{e}");
+        f.calls();
+
+        // state: from the box's cells, never booting it
+        f.answer("cell-ls", 0, &ls_with("up"), "");
+        assert_eq!(b.state(&t).unwrap(), BoxState::Running);
+        assert_eq!(f.calls(), ["cell ls dev --json"]);
+        f.answer("cell-ls", 0, &ls_with("down"), "");
+        assert_eq!(b.state(&t).unwrap(), BoxState::Stopped);
+        f.answer("cell-ls", 121, "", "bento: no such box dev\n");
+        assert_eq!(b.state(&t).unwrap(), BoxState::Missing);
+        f.answer("cell-ls", 125, "", "bento: broken\n");
+        assert!(b.state(&t).is_err());
+
+        // start: the box, then the cell must be there
+        f.calls();
+        f.answer("cell-ls", 0, &ls_with("up"), "");
+        f.answer("start", 0, "{}", "bento: warning: something\n");
+        assert_eq!(b.start(&t).unwrap(), ["bento: something"]);
+        assert_eq!(f.calls(), ["start dev --json", "cell ls dev --json"]);
+        f.answer("cell-ls", 0, "[]", "");
+        let e = b.start(&t).unwrap_err().to_string();
+        assert!(e.contains("no cell in box dev"), "{e}");
+        f.answer("start", 121, "", "bento: no such box dev\n");
+        assert!(
+            b.start(&t)
+                .unwrap_err()
+                .to_string()
+                .contains("bento create dev")
+        );
+
+        // stop: the cell, never the box; a box that is not running is fine
+        f.calls();
+        b.stop(&t).unwrap();
+        assert_eq!(f.calls(), [format!("cell stop dev {id}")]);
+        f.answer("cell-stop", 122, "", "bento: dev is not running\n");
+        b.stop(&t).unwrap();
+        f.answer("cell-stop", 121, "", "bento: no such cell\n");
+        assert!(b.stop(&t).is_err());
+
+        // remove: always --force (stew checked what is pushed); gone already is fine
+        f.calls();
+        b.remove(&t, false).unwrap();
+        assert_eq!(f.calls(), [format!("cell rm dev {id} --force")]);
+        f.answer("cell-rm", 121, "", "bento: no such cell\n");
+        b.remove(&t, true).unwrap();
+        f.answer("cell-rm", 125, "", "bento: busy\n");
+        assert!(b.remove(&t, true).is_err());
+
+        // exec: in the cell, a dir under its root; 121/122 only count when ls agrees
+        f.calls();
+        f.answer("exec", 0, "out", "");
+        let out = b
+            .exec(&t, &["true".into()], Some(b"in"), Some("notes"), true, None)
+            .unwrap();
+        assert!(out.ok() && out.stdout() == "out");
+        assert_eq!(
+            f.calls(),
+            [format!(
+                "exec dev --cell {id} --no-start -i -w /workspace/{id}/notes -- true"
+            )]
+        );
+        f.answer("exec", 122, "", "bento: dev is not running\n");
+        f.answer("cell-ls", 0, &ls_with("down"), "");
+        let status = |no_start| {
+            b.exec(&t, &["true".into()], None, None, no_start, None)
+                .unwrap()
+                .status
+        };
+        assert_eq!(status(true), Status::NotRunning);
+        assert_eq!(
+            f.calls(),
+            [
+                format!("exec dev --cell {id} --no-start -- true"),
+                "cell ls dev --json".into()
+            ]
+        );
+        f.answer("cell-ls", 0, &ls_with("up"), "");
+        assert_eq!(status(true), Status::Exited(122));
+        f.answer("exec", 121, "", "bento: no such cell\n");
+        f.answer("cell-ls", 0, "[]", "");
+        assert_eq!(status(false), Status::NoBox);
+        f.answer("cell-ls", 121, "", "bento: no such box\n");
+        assert_eq!(status(false), Status::NoBox);
+        f.answer("exec", 3, "", "");
+        assert_eq!(status(false), Status::Exited(3));
+
+        // ports: the cell's URLs
+        f.calls();
+        f.answer(
+            "cell-ports",
+            0,
+            r#"[{"alias": "web", "port": 8080, "repo": "app", "url": "http://web.k3fq.stew:7080/"}]"#,
+            "",
+        );
+        let ports = b.ports(&t).unwrap();
+        assert_eq!(ports[0].url, "http://web.k3fq.stew:7080/");
+        assert_eq!(f.calls(), [format!("cell ports dev {id} --json")]);
+        f.answer("cell-ports", 121, "", "bento: no such cell\n");
+        assert!(b.ports(&t).is_err());
     }
 }
