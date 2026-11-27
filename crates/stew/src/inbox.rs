@@ -6,7 +6,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Deserialize;
+use serde_yaml::{Mapping, Value};
 use stew_proto::{Message, Reply};
 
 use crate::config::Config;
@@ -15,16 +15,52 @@ use crate::error::{Result, fail};
 use crate::id;
 
 /// A message file's front matter.
-#[derive(Default, Deserialize)]
+#[derive(Default)]
 struct Front {
-    #[serde(default)]
     from: String,
-    #[serde(default)]
     date: String,
-    #[serde(default)]
     re: Option<String>,
-    #[serde(default)]
     seen: Option<String>,
+}
+
+/// The front matter in `head`, its values read as text whatever YAML makes of them (`re:
+/// 42`, `from: 1000`): `None` only when it is no YAML mapping.
+fn front(head: &str) -> Option<Front> {
+    let map: Mapping = serde_yaml::from_str(head).ok()?;
+    let get = |key: &str| match map.get(key)? {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    };
+    Some(Front {
+        from: get("from").unwrap_or_default(),
+        date: get("date").unwrap_or_default(),
+        re: get("re"),
+        seen: get("seen"),
+    })
+}
+
+/// `text` as a YAML scalar that reads back as that text (quoted when YAML would read
+/// it as something else, a number say).
+fn scalar(text: &str) -> String {
+    serde_yaml::to_string(text)
+        .map(|s| s.trim_end().to_string())
+        .unwrap_or_else(|_| text.to_string())
+}
+
+/// A message file: the front matter `send` writes, then the text.
+fn message_file(from: &str, date: &str, re: Option<&str>, text: &str) -> String {
+    let mut content = format!("---\nfrom: {}\ndate: {date}\n", scalar(from));
+    if let Some(r) = re {
+        content.push_str(&format!("re: {}\n", scalar(r)));
+    }
+    content.push_str("---\n");
+    content.push_str(text);
+    if !text.ends_with('\n') {
+        content.push('\n');
+    }
+    content
 }
 
 /// A message file's front matter and text, when it has a front matter.
@@ -37,9 +73,9 @@ fn split(content: &str) -> Option<(&str, &str)> {
 /// A message from its file (no readable front matter: all of it is the text).
 pub fn parse(stew: &str, name: &str, content: &str) -> Message {
     let (front, text) = match split(content) {
-        Some((head, body)) => match serde_yaml::from_str::<Front>(head) {
-            Ok(f) => (f, body),
-            Err(_) => (Front::default(), content),
+        Some((head, body)) => match front(head) {
+            Some(f) => (f, body),
+            None => (Front::default(), content),
         },
         None => (Front::default(), content),
     };
@@ -59,7 +95,7 @@ pub fn parse(stew: &str, name: &str, content: &str) -> Message {
 pub fn mark_seen(content: &str, date: &str) -> Option<String> {
     match split(content) {
         Some((head, body)) => {
-            if serde_yaml::from_str::<Front>(head).is_ok_and(|f| f.seen.is_some()) {
+            if front(head).is_some_and(|f| f.seen.is_some()) {
                 return None;
             }
             Some(format!("---\n{head}\nseen: {date}\n---\n{body}"))
@@ -146,15 +182,7 @@ impl Hub {
             from
         };
         let stem = format!("{day}-{}-{signed}", time.replace(':', ""));
-        let mut content = format!("---\nfrom: {from}\ndate: {date}\n");
-        if let Some(r) = re {
-            content.push_str(&format!("re: {r}\n"));
-        }
-        content.push_str("---\n");
-        content.push_str(text);
-        if !text.ends_with('\n') {
-            content.push('\n');
-        }
+        let content = message_file(from, &date, re, text);
         let config = Config::load(&self.paths)?;
         progress(&format!("{to}: adding the message to its inbox"));
         let name = {
@@ -259,6 +287,33 @@ mod tests {
         let seen = mark_seen("just text\n", "2026-11-28").unwrap();
         assert_eq!(seen, "---\nseen: 2026-11-28\n---\njust text\n");
         assert_eq!(parse("b-z4n4", "note", &seen).text, "just text\n");
+
+        // values YAML reads as numbers are text all the same, and such a message can be
+        // marked seen (it stayed unseen for good)
+        let file = message_file("1000", "2026-11-27 14:32", Some("42"), "hi");
+        let m = parse("b-z4n4", "x", &file);
+        assert_eq!(
+            (m.from.as_str(), m.re.as_deref(), m.text.as_str()),
+            ("1000", Some("42"), "hi\n")
+        );
+        let m = parse("b-z4n4", "x", "---\nfrom: georg\nre: 42\n---\nhi\n");
+        assert_eq!((m.from.as_str(), m.re.as_deref()), ("georg", Some("42")));
+        let seen = mark_seen("---\nfrom: georg\nre: 42\n---\nhi\n", "2026-11-28").unwrap();
+        assert_eq!(
+            parse("b-z4n4", "x", &seen).seen.as_deref(),
+            Some("2026-11-28")
+        );
+        assert_eq!(mark_seen(&seen, "2026-11-29"), None, "seen once");
+        // what send writes for an ordinary message reads as the plan shows it
+        assert_eq!(
+            message_file(
+                "a-k3fq",
+                "2026-11-27 14:32",
+                Some("z4n4/2026-11-27-0910-georg"),
+                "x"
+            ),
+            "---\nfrom: a-k3fq\ndate: 2026-11-27 14:32\nre: z4n4/2026-11-27-0910-georg\n---\nx\n"
+        );
     }
 
     #[test]
