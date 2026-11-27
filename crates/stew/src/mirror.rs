@@ -1,5 +1,6 @@
-//! The hub's bare mirror of the artifacts repo: claiming `stew/<id>`, what `ls` reads, and
-//! changing the stew.yaml of a stew that is on no site (done, link, needs).
+//! The hub's bare mirror of the artifacts repo: claiming `stew/<id>`, what `ls` reads,
+//! changing the stew.yaml of a stew that is on no site (done, link, needs), and stews'
+//! inboxes (`inbox/` on their branches: messages added, marked seen).
 //!
 //! Claiming makes a stew's first commit (`stew.yaml`, `README.md`, `LOG.md`, and `BRIEF.md`
 //! with a brief) with
@@ -19,6 +20,9 @@ use crate::{id, readme};
 
 /// How many ids to try before giving up.
 const CLAIM_ATTEMPTS: usize = 8;
+
+/// How many times an inbox commit is made again on a tip that moved under it.
+const PUSH_ATTEMPTS: usize = 5;
 
 /// The claim commit's author when git has no identity configured.
 const IDENTITY: (&str, &str) = ("stew", "stew@localhost");
@@ -194,6 +198,111 @@ impl Mirror {
         let commit = self.commit_on(&old, &files, message)?;
         self.push_tip(&refname, &old, &commit)
             .map_err(|e| fail!("cannot push '{message}' of stew/{id}: {e}"))
+    }
+
+    /// Adds `inbox/<stem>.md` (`-2`, `-3`, … when that name is taken) to `stew/<id>` and
+    /// returns the name used. Messages only add files, so a tip that moved meanwhile (the
+    /// stew pushing its notes, another message) is fetched and the file added on it again.
+    pub fn add_message(&self, id: &str, stem: &str, content: &str) -> Result<String> {
+        let mut used = String::new();
+        self.commit_retrying(id, &format!("inbox: {stem}"), |old| {
+            let taken = self.inbox_names(old)?;
+            used = (1..)
+                .map(|n| match n {
+                    1 => stem.to_string(),
+                    n => format!("{stem}-{n}"),
+                })
+                .find(|n| !taken.contains(n))
+                .expect("a free name");
+            Ok(vec![(format!("inbox/{used}.md"), content.to_string())])
+        })?;
+        Ok(used)
+    }
+
+    /// Rewrites `inbox/<name>.md` on `stew/<id>` with what `edit` makes of it; `None` from
+    /// `edit` commits nothing. Retried on a tip that moved, as `add_message`.
+    pub fn edit_message(
+        &self,
+        id: &str,
+        name: &str,
+        message: &str,
+        mut edit: impl FnMut(&str) -> Result<Option<String>>,
+    ) -> Result<()> {
+        let path = format!("inbox/{name}.md");
+        self.commit_retrying(id, message, |old| {
+            let text = self
+                .file(&format!("{old}:{path}"))
+                .map_err(|_| fail!("no message {name} in {id}'s inbox"))?;
+            Ok(match edit(&text)? {
+                Some(new) => vec![(path.clone(), new)],
+                None => vec![],
+            })
+        })
+    }
+
+    /// The files in `inbox/` on `stew/<id>` as last fetched, by name (without `.md`), in
+    /// name order (so in date order).
+    pub fn inbox(&self, id: &str) -> Result<Vec<(String, String)>> {
+        let (_, tip) = self.tip(id)?;
+        let mut out = Vec::new();
+        for name in self.inbox_names(&tip)? {
+            let text = self.file(&format!("{tip}:inbox/{name}.md"))?;
+            out.push((name, text));
+        }
+        Ok(out)
+    }
+
+    /// A file at `<commit>:<path>`, as it is.
+    fn file(&self, spec: &str) -> Result<String> {
+        let out = git_with(&self.dir, ["cat-file", "blob", spec], &[], None)?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    /// The names of the `.md` files in `inbox/` at `commit`, sorted.
+    fn inbox_names(&self, commit: &str) -> Result<Vec<String>> {
+        let out = git(
+            &self.dir,
+            ["ls-tree", "--name-only", &format!("{commit}:inbox")],
+        )
+        .unwrap_or_default();
+        let mut names: Vec<String> = out
+            .lines()
+            .filter_map(|l| l.strip_suffix(".md"))
+            .map(String::from)
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    /// One commit on `stew/<id>`'s tip: `make` gets the tip and returns the files to write
+    /// (none: no commit). A rejected push whose tip moved meanwhile is made again on the new
+    /// one; one that did not move is the error. Fetches first.
+    fn commit_retrying(
+        &self,
+        id: &str,
+        message: &str,
+        mut make: impl FnMut(&str) -> Result<Vec<(String, String)>>,
+    ) -> Result<()> {
+        for _ in 0..PUSH_ATTEMPTS {
+            self.fetch()?;
+            let (refname, old) = self.tip(id)?;
+            let files = make(&old)?;
+            if files.is_empty() {
+                return Ok(());
+            }
+            let commit = self.commit_on(&old, &files, message)?;
+            if let Err(e) = self.push_tip(&refname, &old, &commit) {
+                self.fetch()?;
+                if self.tip(id)?.1 == old {
+                    return Err(fail!("cannot push '{message}' to stew/{id}: {e}"));
+                }
+            } else {
+                return Ok(());
+            }
+        }
+        Err(fail!(
+            "stew/{id} kept moving: '{message}' not pushed after {PUSH_ATTEMPTS} tries"
+        ))
     }
 
     /// `stew/<id>`'s ref and the commit it is at.

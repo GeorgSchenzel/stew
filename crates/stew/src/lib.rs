@@ -8,6 +8,7 @@ pub mod driver;
 pub mod error;
 pub mod git;
 pub mod id;
+pub mod inbox;
 pub mod inspect;
 pub mod mirror;
 pub mod ops;

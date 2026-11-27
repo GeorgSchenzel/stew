@@ -19,7 +19,7 @@ pub mod show;
 pub const SKILL: &str = include_str!("../../../skills/stew/SKILL.md");
 
 /// Bumped when a request or reply changes incompatibly.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// The longest request line the daemon reads (a brief travels inside one).
 pub const MAX_REQUEST: u64 = 4 << 20;
@@ -132,6 +132,26 @@ pub enum Call {
     Needs { id: String, need: String },
     /// Every tracked stew with its group (done, in progress, ready, waiting), as `Listed`.
     Status,
+    /// A message into stew `to`'s inbox (a new file on its notes branch). `from`: the
+    /// sender's name from the host CLI; from a stew's client it is the caller.
+    Send {
+        to: String,
+        text: String,
+        /// The message it answers, `<short id>/<name>`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        re: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
+    /// A stew's messages (`id` as for `Done`): those not seen yet, with `all` every one.
+    Inbox {
+        id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+    },
+    /// One message of a stew's inbox (`id` as for `Done`), marked seen (a commit setting
+    /// `seen:`) unless it is.
+    Seen { id: String, name: String },
     /// The driver's start: one stew, or every stew on a site with `id: None`.
     Start {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -209,6 +229,9 @@ impl Call {
                 | Call::Link { .. }
                 | Call::Needs { .. }
                 | Call::Status
+                | Call::Send { .. }
+                | Call::Inbox { .. }
+                | Call::Seen { .. }
         )
     }
 }
@@ -258,6 +281,11 @@ pub enum Reply {
     /// `export`: a line per stew (sessions, files written, or why it was skipped).
     Exported {
         lines: Vec<String>,
+        warnings: Vec<String>,
+    },
+    /// `send` (the message sent), `inbox`, `seen` (the one message).
+    Inbox {
+        messages: Vec<Message>,
         warnings: Vec<String>,
     },
     /// A command that has nothing else to say.
@@ -336,6 +364,33 @@ pub struct Listed {
     /// Its agents in the runtime, while it runs.
     #[serde(default)]
     pub agents: Vec<AgentInfo>,
+}
+
+/// A message in a stew's inbox: `inbox/<name>.md` on its notes branch, a YAML front
+/// matter (`from`, `date`, `re`, `seen`) and the text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    /// Whose inbox it is in.
+    pub stew: String,
+    /// Its file in `inbox/`, without `.md`: `<YYYY-MM-DD-HHMM>-<sender>`.
+    pub name: String,
+    /// The sender: a stew's id, or a name from the host.
+    pub from: String,
+    /// `YYYY-MM-DD HH:MM`, UTC.
+    pub date: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub re: Option<String>,
+    /// When its stew read it, `YYYY-MM-DD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<String>,
+    pub text: String,
+}
+
+impl Message {
+    /// How a message is named in `re:` and `stew inbox <ref>`: `<short id>/<name>`.
+    pub fn reference(&self) -> String {
+        format!("{}/{}", show::short(&self.stew), self.name)
+    }
 }
 
 /// An agent (a live terminal of the runtime) in a stew.

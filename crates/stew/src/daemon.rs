@@ -166,6 +166,8 @@ impl Hub {
                 | Call::Done { .. }
                 | Call::Link { .. }
                 | Call::Needs { .. }
+                | Call::Send { .. }
+                | Call::Seen { .. }
         );
         let reply = self.dispatch_call(call, caller);
         if pushes && let Err(e) = self.fetch_mirror() {
@@ -294,6 +296,16 @@ impl Hub {
                 &self.full_id(&config, &need)?,
             ),
             Call::Status => self.status(),
+            Call::Send { to, text, re, from } => {
+                // from a stew, always the caller
+                let from = match caller {
+                    Some(c) => c.to_string(),
+                    None => crate::inbox::sender(from.as_deref())?,
+                };
+                self.send(&self.full_id(&config, &to)?, &from, &text, re.as_deref())
+            }
+            Call::Inbox { id, all } => self.inbox(&self.named(&config, caller, &id)?, all),
+            Call::Seen { id, name } => self.seen(&self.named(&config, caller, &id)?, &name),
             Call::Start { id } => {
                 let id = id.map(|i| self.full_id(&config, &i)).transpose()?;
                 self.start(id.as_deref())
@@ -349,8 +361,8 @@ impl Hub {
         }
     }
 
-    /// The stew a call that changes one names: `.` is the caller's own, and a stew's client
-    /// may name only that.
+    /// The stew a call about one's own record or inbox names: `.` is the caller's own, and a
+    /// stew's client may name only that.
     fn named(&self, config: &Config, caller: Option<&str>, arg: &str) -> Result<String> {
         match (caller, arg) {
             (Some(c), ".") => Ok(c.to_string()),
@@ -359,7 +371,7 @@ impl Hub {
                 let id = self.full_id(config, a)?;
                 if id != c {
                     return Err(Error::Refused(format!(
-                        "a stew changes only its own record, not {id}'s"
+                        "from a stew, only its own record and inbox, not {id}'s"
                     )));
                 }
                 Ok(id)

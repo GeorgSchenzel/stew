@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
 use clap::{Parser, Subcommand};
-use stew_proto::show::{printable, status, table};
+use stew_proto::show::{inbox, message, printable, status, table};
 use stew_proto::{Call, ErrorKind, Here, Reply, Request, StewMeta};
 
 /// Stews: workspaces of repo clones in a box (the client inside a stew).
@@ -85,6 +85,27 @@ enum Cmd {
     Needs { id: String },
     /// Every stew by group: done, in progress, ready, waiting
     Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// A message into another stew's inbox; prints its reference
+    Send {
+        id: String,
+        #[arg(required_unless_present = "file", conflicts_with = "file")]
+        text: Option<String>,
+        /// The text from a file (`-`: stdin)
+        #[arg(short = 'f', long)]
+        file: Option<String>,
+        /// The message it answers (`<short id>/<name>`)
+        #[arg(long)]
+        re: Option<String>,
+    },
+    /// This stew's messages not seen yet (`--all`: every one); with a name, that one in
+    /// full, then marked seen
+    Inbox {
+        name: Option<String>,
+        #[arg(long, conflicts_with = "name")]
+        all: bool,
         #[arg(long)]
         json: bool,
     },
@@ -171,7 +192,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
             account,
         } => {
             let here = if base.is_none() { here() } else { None };
-            let brief = brief.map(|f| read_brief(&f)).transpose()?;
+            let brief = brief.map(|f| read_text(&f, "the brief")).transpose()?;
             match call(Call::New {
                 repos,
                 title,
@@ -233,6 +254,58 @@ fn run(cli: Cli) -> Result<(), Failure> {
             id: ".".into(),
             need: id,
         })?),
+        Cmd::Send { id, text, file, re } => {
+            let text = match file {
+                Some(f) => read_text(&f, "the message")?,
+                None => text.unwrap_or_default(),
+            };
+            match call(Call::Send {
+                to: id,
+                text,
+                re,
+                from: None,
+            })? {
+                Reply::Inbox { messages, warnings } => {
+                    warn(&warnings);
+                    for m in messages {
+                        println!("{}", m.reference());
+                    }
+                    Ok(())
+                }
+                other => Err(unexpected(other)),
+            }
+        }
+        Cmd::Inbox { name, all, json } => {
+            let one = name.is_some();
+            let req = match name {
+                Some(name) => Call::Seen {
+                    id: ".".into(),
+                    name,
+                },
+                None => Call::Inbox {
+                    id: ".".into(),
+                    all,
+                },
+            };
+            match call(req)? {
+                Reply::Inbox { messages, warnings } => {
+                    warn(&warnings);
+                    if json {
+                        let text = serde_json::to_string_pretty(&messages)
+                            .map_err(|e| (1, e.to_string()))?;
+                        println!("{text}");
+                    } else if one {
+                        for m in &messages {
+                            print!("{}", message(m));
+                        }
+                    } else {
+                        print!("{}", inbox(&messages));
+                    }
+                    Ok(())
+                }
+                other => Err(unexpected(other)),
+            }
+        }
         Cmd::Status { json } => match call(Call::Status)? {
             Reply::Listed {
                 stews,
@@ -327,7 +400,8 @@ fn find_stew(dir: &Path) -> Option<StewMeta> {
     })
 }
 
-fn read_brief(file: &str) -> Result<String, Failure> {
+/// A brief or a message (`what`) from a file, or stdin for `-`.
+fn read_text(file: &str, what: &str) -> Result<String, Failure> {
     let limit = stew_proto::MAX_BRIEF as u64 + 1;
     let mut text = String::new();
     let res = if file == "-" {
@@ -335,11 +409,11 @@ fn read_brief(file: &str) -> Result<String, Failure> {
     } else {
         fs::File::open(file).and_then(|f| f.take(limit).read_to_string(&mut text))
     };
-    res.map_err(|e| (1, format!("cannot read the brief {file}: {e}")))?;
+    res.map_err(|e| (1, format!("cannot read {what} {file}: {e}")))?;
     if text.len() > stew_proto::MAX_BRIEF {
         return Err((
             1,
-            format!("the brief is longer than {} bytes", stew_proto::MAX_BRIEF),
+            format!("{what} is longer than {} bytes", stew_proto::MAX_BRIEF),
         ));
     }
     Ok(text)

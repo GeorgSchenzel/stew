@@ -101,6 +101,12 @@ pub fn today() -> String {
     date(secs)
 }
 
+/// The UTC date and minute of a unix time, `YYYY-MM-DD HH:MM`.
+pub fn minute(secs: i64) -> String {
+    let s = secs.rem_euclid(86_400);
+    format!("{} {:02}:{:02}", date(secs), s / 3600, s % 3600 / 60)
+}
+
 /// The UTC date of a unix time (Howard Hinnant's civil-from-days).
 pub fn date(secs: i64) -> String {
     let z = secs.div_euclid(86_400) + 719_468;
@@ -182,5 +188,9 @@ mod tests {
         assert_eq!(date(1_763_078_400), "2025-11-14");
         assert_eq!(date(951_782_400), "2000-02-29");
         assert_eq!(date(1_798_675_200), "2026-12-31");
+        assert_eq!(
+            minute(1_798_675_200 + 9 * 3600 + 7 * 60 + 59),
+            "2026-12-31 09:07"
+        );
     }
 }

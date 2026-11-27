@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 use stew::daemon::{self, Hub};
 use stew::error::{Error, Result};
 use stew::paths::Paths;
-use stew_proto::show::{printable, status, table};
+use stew_proto::show::{inbox, message, printable, status, table};
 use stew_proto::{Call, Here, Reply, Request};
 
 /// Stews: workspaces of repo clones in a box.
@@ -105,6 +105,27 @@ enum Cmd {
     Needs { id: String, need: String },
     /// Every stew by group: done, in progress, ready, waiting
     Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// A message into a stew's inbox, signed with your user name; prints its reference
+    Send {
+        id: String,
+        #[arg(required_unless_present = "file", conflicts_with = "file")]
+        text: Option<String>,
+        /// The text from a file (`-`: stdin)
+        #[arg(short = 'f', long)]
+        file: Option<String>,
+        /// The message it answers (`<short id>/<name>`)
+        #[arg(long)]
+        re: Option<String>,
+    },
+    /// A stew's messages it has not seen (`--all`: every one); with a name, that one in full
+    Inbox {
+        id: String,
+        name: Option<String>,
+        #[arg(long)]
+        all: bool,
         #[arg(long)]
         json: bool,
     },
@@ -230,7 +251,7 @@ fn run(cli: Cli) -> Result<u8> {
             account,
         } => {
             let here = if base.is_none() { here() } else { None };
-            let brief = brief.map(|f| read_brief(&f)).transpose()?;
+            let brief = brief.map(|f| read_text(&f, "the brief")).transpose()?;
             let reply = call(
                 &paths,
                 Call::New {
@@ -291,6 +312,68 @@ fn run(cli: Cli) -> Result<u8> {
         )?),
         Cmd::Link { id, url } => done(call(&paths, Call::Link { id, url })?),
         Cmd::Needs { id, need } => done(call(&paths, Call::Needs { id, need })?),
+        Cmd::Send { id, text, file, re } => {
+            let text = match file {
+                Some(f) => read_text(&f, "the message")?,
+                None => text.unwrap_or_default(),
+            };
+            let call_ = Call::Send {
+                to: id,
+                text,
+                re,
+                from: std::env::var("USER").ok(),
+            };
+            match call(&paths, call_)? {
+                Reply::Inbox { messages, warnings } => {
+                    warn(&warnings);
+                    for m in messages {
+                        println!("{}", m.reference());
+                    }
+                    Ok(0)
+                }
+                _ => Err(Error::Fail("unexpected reply from the daemon".into())),
+            }
+        }
+        Cmd::Inbox {
+            id,
+            name,
+            all,
+            json,
+        } => {
+            let Reply::Inbox { messages, warnings } = call(
+                &paths,
+                Call::Inbox {
+                    id,
+                    all: all || name.is_some(),
+                },
+            )?
+            else {
+                return Err(Error::Fail("unexpected reply from the daemon".into()));
+            };
+            warn(&warnings);
+            // a name: the one message, by its name, file name or reference
+            let messages: Vec<_> = match &name {
+                Some(n) => {
+                    let n = n.rsplit('/').next().unwrap_or(n);
+                    let n = n.strip_suffix(".md").unwrap_or(n);
+                    let found: Vec<_> = messages.into_iter().filter(|m| m.name == n).collect();
+                    if found.is_empty() {
+                        return Err(Error::Fail(format!("no message {n} in that inbox")));
+                    }
+                    found
+                }
+                None => messages,
+            };
+            if json {
+                let v = serde_json::json!(messages);
+                println!("{}", serde_json::to_string_pretty(&v).expect("serializes"));
+            } else if name.is_some() {
+                print!("{}", message(&messages[0]));
+            } else {
+                print!("{}", inbox(&messages));
+            }
+            Ok(0)
+        }
         Cmd::Status { json } => {
             let Reply::Listed {
                 stews,
@@ -479,8 +562,8 @@ fn here() -> Option<Here> {
     })
 }
 
-/// A brief from a file, or stdin for `-`.
-fn read_brief(file: &str) -> Result<String> {
+/// A brief or a message (`what`) from a file, or stdin for `-`.
+fn read_text(file: &str, what: &str) -> Result<String> {
     use std::io::Read;
     let mut text = String::new();
     let res = if file == "-" {
@@ -493,10 +576,10 @@ fn read_brief(file: &str) -> Result<String> {
                 .read_to_string(&mut text)
         })
     };
-    res.map_err(|e| Error::Fail(format!("cannot read the brief {file}: {e}")))?;
+    res.map_err(|e| Error::Fail(format!("cannot read {what} {file}: {e}")))?;
     if text.len() > stew_proto::MAX_BRIEF {
         return Err(Error::Fail(format!(
-            "the brief is longer than {} bytes",
+            "{what} is longer than {} bytes",
             stew_proto::MAX_BRIEF
         )));
     }

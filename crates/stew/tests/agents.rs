@@ -766,6 +766,143 @@ fn done_and_status_from_inside_stews() {
     }
 }
 
+/// The inbox: a stew sends another a message (a file on its notes branch), which lists it,
+/// reads it (marking it seen) and answers with `re`; the host sends one signed by its user.
+#[test]
+fn messages_between_stews() {
+    let t = setup(false);
+    let a = t
+        .ok(&["new", "a", "--title", "A"])
+        .stdout
+        .trim()
+        .to_string();
+    let b = t
+        .ok(&["new", "a", "--title", "B"])
+        .stdout
+        .trim()
+        .to_string();
+    let short = |id: &str| id[id.len() - 4..].to_string();
+    let r = t.inside(
+        &a,
+        &[
+            "send",
+            &short(&b),
+            "The wok channel works now.\nDrop the workaround.",
+        ],
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let reference = r.stdout.trim().to_string();
+    let (to, name) = reference.split_once('/').unwrap();
+    assert_eq!(to, short(&b));
+    assert!(name.ends_with(&format!("-{}", short(&a))), "{name}");
+    // a file on b's notes branch, with its front matter
+    let file = t.env.git(
+        &t.notes,
+        &["show", &format!("refs/heads/stew/{b}:inbox/{name}.md")],
+    );
+    assert!(
+        file.starts_with(&format!("---\nfrom: {a}\ndate: 20")),
+        "{file}"
+    );
+    assert!(file.ends_with("---\nThe wok channel works now.\nDrop the workaround."));
+
+    // b lists it, reads it (seen), and it is gone from the unseen ones
+    let r = t.inside(&b, &["inbox"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(
+        r.stdout.starts_with(&format!("{reference}  20"))
+            && r.stdout
+                .contains(&format!("  {a}  The wok channel works now.")),
+        "{}",
+        r.stdout
+    );
+    let r = t.inside(&b, &["inbox", &reference], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(
+        r.stdout.starts_with(&format!("{reference}\nfrom: {a}\n")),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stdout.contains("\nseen: 20"), "{}", r.stdout);
+    assert!(
+        r.stdout
+            .ends_with("\n\nThe wok channel works now.\nDrop the workaround.\n")
+    );
+    let file = t.env.git(
+        &t.notes,
+        &["show", &format!("refs/heads/stew/{b}:inbox/{name}.md")],
+    );
+    assert!(file.contains("\nseen: 20"), "{file}");
+    assert_eq!(t.inside(&b, &["inbox"], None).stdout, "");
+    let r = t.inside(&b, &["inbox", "--all", "--json"], None);
+    let v: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(v[0]["from"], a.as_str());
+    assert!(v[0]["seen"].as_str().unwrap().starts_with("20"));
+    // only its own inbox
+    let r = t.inside(&b, &["inbox", &format!("{}/{name}", short(&a))], None);
+    assert_ne!(r.code, 0, "{}", r.stdout);
+
+    // b answers from a file, with `re`
+    let r = t.inside(
+        &b,
+        &["send", &a, "-f", "-", "--re", &reference],
+        Some(b"Thanks.\n"),
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = t.inside(&a, &["inbox", "--json"], None);
+    let v: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(v[0]["re"], reference.as_str());
+    assert_eq!(v[0]["text"], "Thanks.\n");
+
+    // b's own notes push still goes through after its inbox changed on the remote
+    let notes = t.stews.join(&b).join("notes");
+    fs::write(notes.join("findings.md"), "x\n").unwrap();
+    let r = t.inside(&b, &["send", &a, "pushing notes next"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let mut cmd = Command::new("sh");
+    cmd.args([
+        "-c",
+        "git add findings.md && git commit -qm f && (git push -q 2>/dev/null || (git pull -q --rebase && git push -q))",
+    ])
+    .current_dir(&notes);
+    t.env.envs(&mut cmd);
+    assert!(cmd.status().unwrap().success());
+    assert!(
+        notes.join(format!("inbox/{name}.md")).exists(),
+        "pulled with it"
+    );
+
+    // from the host: signed by its user; the host reads any stew's inbox (and marks nothing)
+    let host = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_stew"));
+        cmd.args(args).current_dir(&t.env.base);
+        t.env.envs(&mut cmd);
+        cmd.env("STEW_SOCKET", &t.socket).env("USER", "georg");
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let sent = host(&["send", &short(&a), "read the inbox"]);
+    assert!(sent.trim().ends_with("-georg"), "{sent}");
+    let listed = host(&["inbox", &a]);
+    assert_eq!(listed.lines().count(), 3, "{listed}");
+    assert!(listed.contains("  georg  read the inbox"), "{listed}");
+    let one = host(&["inbox", &a, sent.trim()]);
+    assert!(
+        one.ends_with("\n\nread the inbox\n") && !one.contains("seen:"),
+        "{one}"
+    );
+    assert_eq!(host(&["inbox", &a]).lines().count(), 3);
+    for id in [&a, &b] {
+        t.ok(&["remove", id]);
+    }
+}
+
 #[test]
 fn the_token_and_what_a_stew_may_ask() {
     let t = setup(false);

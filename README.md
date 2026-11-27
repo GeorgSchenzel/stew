@@ -11,7 +11,8 @@ repo. See the plan (`agents-in-forests-vy32:plan.md`, section stew) for the desi
 - `crates/box`: the in-box client (bin `stew-box`, installed into boxes as `stew`, and in the
   host package as `libexec/stew/stew`, first on host-driver stews' `PATH`): `repos`, `info`,
   `new … [--brief f [--start]]`, `agent <id> "<task>"`, `ls --from .`, `skill`, and for
-  its own stew `link <url>`, `needs <id>`, `done --note n`; `status [--json]`. It talks to
+  its own stew `link <url>`, `needs <id>`, `done --note n`; `status [--json]`; `send <id>
+  "text"|-f f [--re ref]`, `inbox [<ref>] [--all] [--json]` (a ref: shown and marked seen). It talks to
   `STEW_HUB` (`unix:<socket>`) with its stew's id (from `notes/stew.yaml` walking up) and
   `STEW_TOKEN`; the daemon takes a request as that stew's only with its token, and only for
   those calls.
@@ -51,7 +52,8 @@ Commands: `stew new [repos…] --title t [--site s] [--branch[=name]] [--base b]
 [--start] [--agent a] [--model m] [--account n]]`, `agent <id> [--agent a] [--model m] [--account n] "<task>"`, `attach
 <id>/<name>`, `skills`, `skill`, `open <id>
 [--site s]`, `remove <id> [--force]`, `close <id> [--force] [--note n]`, `done <id> --note n`,
-`link <id> <url>`, `needs <id> <other>`, `status [--json]`, `start <id>|--all`, `stop <id>`, `enter <id>`,
+`link <id> <url>`, `needs <id> <other>`, `status [--json]`, `send <id> "text"|-f f [--re
+ref]`, `inbox <id> [<ref>] [--all] [--json]`, `start <id>|--all`, `stop <id>`, `enter <id>`,
 `exec <id> [--no-start] [-t] -- cmd…`, `export <id>|--all [--push]`, `title <id> <title>`, `ls [search] [-l]
 [--closed] [--json]`, `ls --from <id>`, `daemon [--socket p] [--idle-exit s] [--fetch-every s]`.
 `ls` lists every open stew wherever it is (running, stopped, or `removed`: on no site), never
@@ -69,6 +71,14 @@ its recorded branches' heads). `close` is `remove` plus done (note `closed` by d
 as done on its `closed:` date. `status` groups every stew: done; waiting (a need not done,
 or a child not done, also while its agents work); in progress (started); ready (not
 started); each with its agents and its status line, the last notes commit's subject.
+
+Inbox: `inbox/<YYYY-MM-DD-HHMM>-<sender>.md` on a stew's notes branch (sender: a stew's
+short id, or the host's `$USER`; `-2`… when taken), a front matter `from`, `date` (UTC),
+optional `re: <short id>/<name>`, and `seen: <date>` once its stew read it; never deleted.
+The hub writes them through its mirror: `send` adds the file on the branch's tip with a
+lease, made again on a tip that moved meanwhile; `inbox <ref>` in a stew sets `seen:` the
+same way (the host's `inbox` only reads). Nothing announces a message; a stew sees its
+inbox when it asks, or in `notes/inbox/` after a pull.
 `--account n` (claude only, to spread usage over subscriptions) starts claude with
 `CLAUDE_CODE_OAUTH_TOKEN` from `CLAUDE_ACCOUNT_<N>_TOKEN`, which bento's claude preset sets
 per account; its terminal is `claude-<n>-<k>`. None given: `account:` in the config, else

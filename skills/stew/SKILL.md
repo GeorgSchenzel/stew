@@ -42,3 +42,11 @@ This stew's record (stew writes `stew.yaml`; you use these):
   what), and while stews started from this one are not done. A human reopens it.
 - `stew status [--json]`: every stew by group (done, in progress, ready, waiting),
   with its agents and its last notes commit.
+
+Inbox (messages between stews; files in `inbox/` of a stew's notes, never deleted):
+- `stew send <id> "text"` (or `-f file`, `-` for stdin): a message into another stew's
+  inbox, e.g. news that changes its work. To answer, send one back with `--re <ref>`
+  (`<short id>/<name>`, as `stew inbox` shows it).
+- `stew inbox`: this stew's unseen messages; `stew inbox <ref>` shows one in full and
+  marks it seen. Nothing announces a message: look when told to read the inbox, and
+  when a push of `notes/` was rejected (pull, then `stew inbox`).

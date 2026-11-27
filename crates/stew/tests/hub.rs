@@ -335,3 +335,103 @@ fn lists_tracked_stews() {
     hub.fetch().unwrap();
     assert_eq!(hub.tracked(None, false).unwrap().0.len(), 1);
 }
+
+/// Inbox messages through the mirror: only files added, a taken name gets `-2`, a tip that
+/// moves under a message (the stew pushing its notes) gets the message on top, never
+/// instead of it; `seen` is a commit of its own.
+#[test]
+fn messages_add_files_on_the_latest_tip() {
+    let env = Env::new();
+    let remote = env.base.join("remotes/notes.git");
+    env.git(
+        &env.base,
+        &["init", "-q", "--bare", remote.to_str().unwrap()],
+    );
+    let url = remote.to_str().unwrap().to_string();
+    let maker = Mirror::new(env.base.join("maker/artifacts.git"), url.clone());
+    let id = maker.claim(&meta("Inbox"), None).unwrap();
+    let hub = Mirror::new(env.base.join("hub/artifacts.git"), url.clone());
+    hub.ensure().unwrap();
+    let stem = "2026-11-27-0910-georg";
+    let first = "---\nfrom: georg\ndate: 2026-11-27 09:10\n---\nOne\n";
+    assert_eq!(hub.add_message(&id, stem, first).unwrap(), stem);
+    assert_eq!(
+        hub.add_message(&id, stem, "Two\n").unwrap(),
+        format!("{stem}-2")
+    );
+
+    // the stew's own notes commit, pushed by a hook while the next message is on its way
+    // (which the hook rejects once): the message goes on top of it
+    let work = env.base.join("work");
+    env.git(
+        &env.base,
+        &[
+            "clone",
+            "-q",
+            "-b",
+            &format!("stew/{id}"),
+            &url,
+            work.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(work.join("findings.md"), "found\n").unwrap();
+    env.git(&work, &["add", "findings.md"]);
+    env.git(&work, &["commit", "-q", "-m", "findings"]);
+    let mine = env.git(&work, &["rev-parse", "HEAD"]);
+    let mark = env.base.join("hook-ran");
+    let hook = remote.join("hooks/pre-receive");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\ncat >/dev/null\n[ -e {m} ] && exit 0\ntouch {m}\nenv -i PATH=\"$PATH\" git -C {w} push -q origin HEAD:refs/heads/stew/{id} || exit 3\nexit 1\n",
+            m = mark.display(),
+            w = work.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let third = hub
+        .add_message(&id, "2026-11-27-0911-k3fq", "Three\n")
+        .unwrap();
+    assert!(mark.exists(), "the hook ran");
+    let tip = env.git(&remote, &["rev-parse", &format!("refs/heads/stew/{id}")]);
+    assert_eq!(env.git(&remote, &["rev-parse", &format!("{tip}~1")]), mine);
+    assert_eq!(
+        env.git(&remote, &["show", &format!("{tip}:findings.md")]),
+        "found"
+    );
+
+    // seen: that file changed, nothing else
+    hub.edit_message(&id, &third, "inbox: seen", |c| {
+        Ok(stew::inbox::mark_seen(c, "2026-11-28"))
+    })
+    .unwrap();
+    let names: Vec<(String, String)> = hub.inbox(&id).unwrap();
+    let got: Vec<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(got, [stem, &format!("{stem}-2"), "2026-11-27-0911-k3fq"]);
+    assert_eq!(names[0].1, first);
+    assert_eq!(names[2].1, "---\nseen: 2026-11-28\n---\nThree\n");
+    let changed = env.git(
+        &remote,
+        &[
+            "diff",
+            "--name-only",
+            &tip,
+            &format!("refs/heads/stew/{id}"),
+        ],
+    );
+    assert_eq!(changed, "inbox/2026-11-27-0911-k3fq.md");
+    // seen once: no second commit
+    let before = env.git(&remote, &["rev-parse", &format!("refs/heads/stew/{id}")]);
+    hub.edit_message(&id, &third, "inbox: seen", |c| {
+        Ok(stew::inbox::mark_seen(c, "2026-11-29"))
+    })
+    .unwrap();
+    assert_eq!(
+        env.git(&remote, &["rev-parse", &format!("refs/heads/stew/{id}")]),
+        before
+    );
+    assert!(hub.edit_message(&id, "nope", "x", |_| Ok(None)).is_err());
+    assert!(hub.add_message("nope-0000", stem, "x").is_err());
+}

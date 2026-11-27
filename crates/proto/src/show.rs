@@ -1,9 +1,9 @@
 //! How both clients print stews, so `stew ls` on the host and `stew ls --from .` in a stew
-//! read the same (and `stew status` in both).
+//! read the same (and `stew status` and `stew inbox` in both).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{CreationInfo, Listed};
+use crate::{CreationInfo, Listed, Message};
 
 pub fn now() -> i64 {
     SystemTime::now()
@@ -164,6 +164,43 @@ pub fn status(stews: &[Listed]) -> String {
             out.push_str(line.trim_end());
             out.push('\n');
         }
+    }
+    printable(&out)
+}
+
+/// `stew inbox`: a line per message: its reference, date, sender, first line of text.
+pub fn inbox(messages: &[Message]) -> String {
+    let mut out = String::new();
+    for m in messages {
+        let first = m.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+        let seen = m
+            .seen
+            .as_ref()
+            .map(|s| format!(" (seen {s})"))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "{}  {}  {}{seen}  {first}\n",
+            m.reference(),
+            m.date,
+            m.from
+        ));
+    }
+    printable(&out)
+}
+
+/// One message in full: its reference, its front matter, a blank line, its text.
+pub fn message(m: &Message) -> String {
+    let mut out = format!("{}\nfrom: {}\ndate: {}\n", m.reference(), m.from, m.date);
+    if let Some(r) = &m.re {
+        out.push_str(&format!("re: {r}\n"));
+    }
+    if let Some(s) = &m.seen {
+        out.push_str(&format!("seen: {s}\n"));
+    }
+    out.push('\n');
+    out.push_str(&m.text);
+    if !m.text.ends_with('\n') {
+        out.push('\n');
     }
     printable(&out)
 }
