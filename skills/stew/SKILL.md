@@ -31,3 +31,14 @@ You are in a stew: a dir of writable repo clones plus `notes/`, usually in a san
   (and `stew ls`) see of this stew. Say plainly in Now when it needs a human.
 - `notes/LOG.md`: append `- <date> <what happened>` when something worth remembering
   happens; high-level, not per commit.
+
+This stew's record (stew writes `stew.yaml`; you use these):
+- `stew link <url>`: when something of this stew lives elsewhere (a PR, a doc, a
+  dashboard), so it can be found from here.
+- `stew needs <id>`: when this stew should be done after another one.
+- `stew done --note "…"`: when the work is finished, merged or not (a prototype that
+  answered its question counts). Push everything first, repos and `notes/`; the note
+  says what came of it and where to look. It refuses with unpushed work (and says
+  what), and while stews started from this one are not done. A human reopens it.
+- `stew status [--json]`: every stew by group (done, in progress, ready, waiting),
+  with its agents and its last notes commit.

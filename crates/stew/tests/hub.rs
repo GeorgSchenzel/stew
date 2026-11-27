@@ -20,13 +20,15 @@ fn meta(title: &str) -> StewMeta {
         title: title.into(),
         from: Some("parent-abcd".into()),
         created: "2026-11-14".into(),
-        state: None,
-        closed: None,
+        needs: vec![],
         repos: vec![RepoRecord {
             name: "a".into(),
             remote: "https://h/x/a".into(),
             branch: "main".into(),
         }],
+        started: None,
+        links: vec![],
+        done: None,
     }
 }
 
@@ -262,7 +264,7 @@ fn lists_tracked_stews() {
         &[("GIT_COMMITTER_DATE", &date), ("GIT_AUTHOR_DATE", &date)],
     );
     env.git(&clone, &["push", "-q"]);
-    // `done` is closed
+    // `done` is closed, in a stew.yaml from before `done` existed
     let closer = env.base.join("closer");
     env.git(
         &env.base,
@@ -305,12 +307,13 @@ fn lists_tracked_stews() {
         "{warnings:?}"
     );
 
-    // with `closed`, the closed ones too
+    // with `closed`, the done ones too: an old closed one is done on its date
     let (with_closed, _) = hub.tracked(None, true).unwrap();
     assert_eq!(with_closed.len(), 3);
     let closed = with_closed.iter().find(|t| t.meta.id == done).unwrap();
-    assert!(closed.meta.is_closed());
-    assert_eq!(closed.meta.closed.as_deref(), Some("2026-11-15"));
+    let d = closed.meta.done.as_ref().unwrap();
+    assert_eq!((d.date.as_str(), d.note.as_str()), ("2026-11-15", "closed"));
+    assert_eq!(closed.subject, "closed", "the last notes commit");
 
     let search = |term| {
         let (hits, _) = hub.tracked(Some(term), false).unwrap();

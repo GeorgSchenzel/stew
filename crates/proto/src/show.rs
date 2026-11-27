@@ -1,5 +1,5 @@
 //! How both clients print stews, so `stew ls` on the host and `stew ls --from .` in a stew
-//! read the same.
+//! read the same (and `stew status` in both).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -90,6 +90,80 @@ pub fn table(stews: &[Listed], creations: &[CreationInfo], long: bool) -> String
             None => format!("creation {}", c.state),
         };
         out.push_str(&format!("{}  {what}\n", c.id));
+    }
+    printable(&out)
+}
+
+/// `stew status`'s groups in order, with their headings.
+const GROUPS: [(&str, &str); 4] = [
+    ("done", "Done"),
+    ("in_progress", "In progress"),
+    ("ready", "Ready"),
+    ("waiting", "Waiting"),
+];
+
+/// `stew status`: under each group's heading a line per stew: title, short id, where it is,
+/// its agents (`no agents` on a site), and its status line (the last notes commit; a done
+/// one's date and note; a waiting one's what it waits for first).
+pub fn status(stews: &[Listed]) -> String {
+    let rows: Vec<[String; 5]> = stews
+        .iter()
+        .map(|t| {
+            let agents: Vec<String> = t
+                .agents
+                .iter()
+                .map(|a| {
+                    let name = a.address.rsplit_once('/').map_or(&*a.address, |(_, n)| n);
+                    format!("{name} {}", a.status)
+                })
+                .collect();
+            let agents = match (agents.is_empty(), &t.site) {
+                (false, _) => agents.join(", "),
+                (true, Some(_)) => "no agents".into(),
+                (true, None) => String::new(),
+            };
+            let line = match &t.done {
+                Some(d) => format!("{}: {}", d.date, d.note.lines().next().unwrap_or_default()),
+                None if !t.waiting.is_empty() => {
+                    let on: Vec<&str> = t.waiting.iter().map(|w| short(w)).collect();
+                    format!("waits for {}; {}", on.join(", "), t.subject)
+                }
+                None => t.subject.clone(),
+            };
+            [
+                t.title.clone(),
+                short(&t.id).to_string(),
+                match &t.site {
+                    Some(site) => format!("{site} {}", t.state),
+                    None => t.state.clone(),
+                },
+                agents,
+                line,
+            ]
+        })
+        .collect();
+    let width = |i: usize| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0);
+    let (w0, w1, w2, w3) = (width(0), width(1), width(2), width(3));
+    let mut out = String::new();
+    for (group, heading) in GROUPS {
+        let mut lines = stews
+            .iter()
+            .zip(&rows)
+            .filter(|(t, _)| t.group.as_deref() == Some(group))
+            .peekable();
+        if lines.peek().is_none() {
+            continue;
+        }
+        out.push_str(heading);
+        out.push('\n');
+        for (_, r) in lines {
+            let line = format!(
+                "  {:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {}",
+                r[0], r[1], r[2], r[3], r[4]
+            );
+            out.push_str(line.trim_end());
+            out.push('\n');
+        }
     }
     printable(&out)
 }

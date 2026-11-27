@@ -35,6 +35,8 @@ pub struct Found {
     pub branch: String,
     /// `origin/HEAD`'s branch (empty: unknown).
     pub default: String,
+    /// The commit checked out (empty: none yet).
+    pub head: String,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -75,7 +77,7 @@ pub fn parse(out: &str) -> Result<Look> {
         match tag {
             "R " => {
                 let f: Vec<&str> = rest.split('\t').collect();
-                let [dir, url, branch, default] = f[..] else {
+                let [dir, url, branch, default, head] = f[..] else {
                     return Err(fail!("bad clone line: {line}"));
                 };
                 look.repos.push(Found {
@@ -83,6 +85,7 @@ pub fn parse(out: &str) -> Result<Look> {
                     url: url.into(),
                     branch: branch.into(),
                     default: default.into(),
+                    head: head.into(),
                 });
             }
             "Y " => meta.push(rest),
@@ -213,16 +216,17 @@ mod tests {
 
     #[test]
     fn parses_output() {
-        let out = "R a\t/r/a.git\tmain\tmain\nR b\t\t\t\nF a: x\nF     y\nW w\nY id: x\nY title: T\nN # T\nDONE\n";
+        let out = "R a\t/r/a.git\tmain\tmain\tc0ffee\nR b\t\t\t\t\nF a: x\nF     y\nW w\nY id: x\nY title: T\nN # T\nDONE\n";
         let l = parse(out).unwrap();
         assert_eq!(l.repos.len(), 2);
         assert_eq!(l.repos[1].url, "");
+        assert_eq!(l.repos[0].head, "c0ffee");
         assert_eq!(l.findings, ["a: x", "    y"]);
         assert_eq!(l.warnings, ["w"]);
         assert_eq!(l.meta.as_deref(), Some("id: x\ntitle: T\n"));
         assert_eq!(l.readme.as_deref(), Some("# T\n"));
 
-        assert!(parse("R a\t/r\tmain\tmain\n").is_err(), "no DONE");
+        assert!(parse("R a\t/r\tmain\tmain\tc0ffee\n").is_err(), "no DONE");
         assert!(parse("DONE\nmore\n").is_err());
         assert!(
             parse("sh: grep: not found\nDONE\n").is_err(),
@@ -239,6 +243,7 @@ mod tests {
             url: url.into(),
             branch: branch.into(),
             default: default.into(),
+            head: String::new(),
         };
         let prev = [RepoRecord {
             name: "work/svc".into(),

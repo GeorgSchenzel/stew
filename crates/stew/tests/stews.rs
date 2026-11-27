@@ -173,6 +173,11 @@ impl T {
     }
 }
 
+/// Repo `a`'s bare remote.
+fn root_a_remote(t: &T) -> PathBuf {
+    t.env.base.join("remotes/a.git")
+}
+
 fn yaml(text: &str) -> serde_yaml::Value {
     serde_yaml::from_str(text).unwrap()
 }
@@ -290,10 +295,16 @@ fn new_remove_open_close() {
     assert_eq!(v["stews"][0]["state"], "removed");
     assert!(v["stews"][0].get("site").is_none());
 
-    // close on no site: only its branch, closed with a LOG line; out of ls
+    // close on no site: only its branch, done with a LOG line (its commits: its recorded
+    // branches on their remotes); out of ls
     t.ok(&["close", &id]);
     let snap = yaml(&t.tracked_file(&id, "stew.yaml"));
-    assert_eq!(snap["state"], "closed");
+    assert_eq!(snap["done"]["note"], "closed");
+    assert_eq!(
+        snap["done"]["commits"]["a"].as_str(),
+        Some(t.git(&root_a_remote(&t), &["rev-parse", "work"]).as_str())
+    );
+    assert!(snap.get("state").is_none());
     assert_eq!(snap["repos"][0]["branch"], "work", "the rest as it was");
     let log = t.tracked_file(&id, "LOG.md");
     assert!(log.trim_end().ends_with(" closed"), "{log}");
@@ -334,24 +345,26 @@ fn new_remove_open_close() {
         r.stderr
     );
 
-    // close: closed in stew.yaml, a LOG line, out of ls
-    t.ok(&["close", &id]);
+    // close: done in stew.yaml (with a note of its own), a LOG line, out of ls
+    let head_b = t.git(&root2.join("b"), &["rev-parse", "HEAD"]);
+    t.ok(&["close", &id, "--note", "enough of it"]);
     assert!(!root2.exists());
     let snap = yaml(&t.tracked_file(&id, "stew.yaml"));
-    assert_eq!(snap["state"], "closed");
-    assert!(snap["closed"].as_str().unwrap().starts_with("20"));
+    assert!(snap["done"]["date"].as_str().unwrap().starts_with("20"));
+    assert_eq!(snap["done"]["note"], "enough of it");
+    assert_eq!(snap["done"]["commits"]["b"].as_str(), Some(head_b.as_str()));
     let log = t.tracked_file(&id, "LOG.md");
     assert!(log.trim_end().ends_with(" closed"), "{log}");
     let all = t.ok(&["ls", "--json"]).stdout;
     assert!(!all.contains(&id), "{all}");
     let v: Value = serde_json::from_str(&t.ok(&["ls", "--closed", "--json"]).stdout).unwrap();
     assert_eq!(v["stews"][0]["state"], "closed");
+    assert_eq!(v["stews"][0]["done"]["note"], "enough of it");
 
     // open reopens it
     t.ok(&["open", &id]);
     let meta = yaml(&fs::read_to_string(root.join("notes/stew.yaml")).unwrap());
-    assert_eq!(meta["state"], "open");
-    assert!(meta.get("closed").is_none());
+    assert!(meta.get("done").is_none());
     let log = t.tracked_file(&id, "LOG.md");
     assert!(log.trim_end().ends_with(" reopened"), "{log}");
     // created, closed (on no site), reopened, closed, reopened
@@ -640,6 +653,157 @@ fn the_pushed_check_passes_what_is_safe() {
             "{name}: removed outside the root"
         );
     }
+}
+
+/// The stew model from the host: link, needs, done (and its refusals), reopening, status.
+#[test]
+fn done_link_needs_status() {
+    let t = setup();
+    let first = t.create(&["a", "--title", "First"]);
+    let second = t.create(&["a", "--title", "Second"]);
+    let short = |id: &str| id.rsplit_once('-').unwrap().1.to_string();
+    let status = || -> Value { serde_json::from_str(&t.ok(&["status", "--json"]).stdout).unwrap() };
+    let of = |v: &Value, id: &str| -> Value {
+        v["stews"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .unwrap_or_else(|| panic!("{id} not in {v}"))
+            .clone()
+    };
+    let wait_fetched = |id: &str, ok: &dyn Fn(&Value) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let v = status();
+            if ok(&of(&v, id)) {
+                return v;
+            }
+            assert!(Instant::now() < deadline, "not fetched: {v}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    // created without an agent: not started, ready
+    let meta = yaml(&t.tracked_file(&first, "stew.yaml"));
+    assert!(meta.get("started").is_none(), "{meta:?}");
+    let v = wait_fetched(&first, &|s| s["group"] == "ready");
+    assert_eq!(of(&v, &second)["group"], "ready");
+    assert_eq!(of(&v, &first)["subject"], "created: First");
+
+    // needs (by short id): waiting until it is done
+    t.ok(&["needs", &short(&second), &short(&first)]);
+    t.ok(&["needs", &second, &first]);
+    let meta = yaml(&t.tracked_file(&second, "stew.yaml"));
+    assert_eq!(meta["needs"], yaml(&format!("[{first}]")));
+    let r = t.stew(&["needs", &second, &second]);
+    assert!(r.code != 0 && r.stderr.contains("itself"), "{}", r.stderr);
+    let r = t.stew(&["needs", &second, "nope-0000"]);
+    assert!(
+        r.code != 0 && r.stderr.contains("no tracked stew"),
+        "{}",
+        r.stderr
+    );
+    let v = wait_fetched(&second, &|s| s["group"] == "waiting");
+    assert_eq!(of(&v, &second)["waiting"][0], first.as_str());
+    let human = t.ok(&["status"]).stdout;
+    assert!(human.contains("Waiting\n  Second"), "{human}");
+    assert!(
+        human.contains(&format!("waits for {}", short(&first))),
+        "{human}"
+    );
+
+    // links, once each
+    t.ok(&["link", &first, "https://example.com/pr/1"]);
+    t.ok(&["link", &first, "https://example.com/pr/1"]);
+    let meta = yaml(&t.tracked_file(&first, "stew.yaml"));
+    assert_eq!(meta["links"], yaml("[https://example.com/pr/1]"));
+    assert_ne!(t.stew(&["link", &first, "two words"]).code, 0);
+
+    // done: refused without a note, and while anything is unpushed (saying what to do)
+    let r = t.stew(&["done", &first]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(r.stderr.contains("needs a note"), "{}", r.stderr);
+    let a = t.root(&first).join("a");
+    t.sh(&a, "echo x > x && git add x && git commit -qm x");
+    let r = t.stew(&["done", &first, "--note", "it works"]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(
+        r.stderr.contains("not marked done") && r.stderr.contains("push it"),
+        "{}",
+        r.stderr
+    );
+    assert!(
+        r.stderr.contains("branch main has 1 commit(s)"),
+        "{}",
+        r.stderr
+    );
+    assert!(
+        yaml(&t.tracked_file(&first, "stew.yaml"))
+            .get("done")
+            .is_none()
+    );
+    // pushed: done, with its note, the date and its clones' commits
+    t.sh(&a, "git push -q");
+    t.ok(&["done", &first, "--note", "it works\nsee RESULT.md"]);
+    let meta = yaml(&t.tracked_file(&first, "stew.yaml"));
+    assert_eq!(meta["done"]["note"], "it works\nsee RESULT.md");
+    assert!(meta["done"]["date"].as_str().unwrap().starts_with("20"));
+    assert_eq!(
+        meta["done"]["commits"]["a"].as_str(),
+        Some(t.git(&a, &["rev-parse", "HEAD"]).as_str())
+    );
+    assert_eq!(meta["links"], yaml("[https://example.com/pr/1]"), "kept");
+    let log = t.tracked_file(&first, "LOG.md");
+    assert!(log.trim_end().ends_with(" done: it works"), "{log}");
+    let r = t.stew(&["done", &first, "--note", "again"]);
+    assert!(
+        r.code != 0 && r.stderr.contains("done already"),
+        "{}",
+        r.stderr
+    );
+
+    // the need is met; a done stew on its site is still in `ls`
+    let v = wait_fetched(&second, &|s| s["group"] == "ready");
+    let f = of(&v, &first);
+    assert_eq!(f["group"], "done");
+    assert_eq!(f["done"]["note"], "it works\nsee RESULT.md");
+    assert!(f.get("waiting").is_none());
+    assert!(t.ok(&["status"]).stdout.starts_with("Done\n  First"));
+    let ls = t.ls();
+    assert_eq!(of(&ls, &first)["state"], "running");
+
+    // `open` on its site reopens it
+    t.ok(&["open", &first]);
+    let meta = yaml(&t.tracked_file(&first, "stew.yaml"));
+    assert!(meta.get("done").is_none());
+    assert!(
+        t.tracked_file(&first, "LOG.md")
+            .trim_end()
+            .ends_with(" reopened")
+    );
+    let r = t.stew(&["open", &first]);
+    assert!(
+        r.code != 0 && r.stderr.contains("already on site"),
+        "{}",
+        r.stderr
+    );
+
+    // on no site: done on its branch, its commits from its remotes
+    t.ok(&["remove", &second]);
+    t.ok(&["link", &second, "https://example.com/doc"]);
+    t.ok(&["done", &second, "--note", "not needed"]);
+    let meta = yaml(&t.tracked_file(&second, "stew.yaml"));
+    assert_eq!(meta["done"]["note"], "not needed");
+    assert_eq!(meta["links"], yaml("[https://example.com/doc]"));
+    assert_eq!(
+        meta["done"]["commits"]["a"].as_str(),
+        Some(t.git(&root_a_remote(&t), &["rev-parse", "main"]).as_str())
+    );
+    let v = status();
+    assert_eq!(of(&v, &second)["group"], "done");
+    assert_eq!(of(&v, &second)["state"], "closed");
+    t.ok(&["remove", &first]);
 }
 
 #[test]

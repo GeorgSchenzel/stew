@@ -10,7 +10,8 @@ repo. See the plan (`agents-in-forests-vy32:plan.md`, section stew) for the desi
   `notes/`) in `src/scripts/*.sh`, run through the driver's `exec`.
 - `crates/box`: the in-box client (bin `stew-box`, installed into boxes as `stew`, and in the
   host package as `libexec/stew/stew`, first on host-driver stews' `PATH`): `repos`, `info`,
-  `new … [--brief f [--start]]`, `agent <id> "<task>"`, `ls --from .`, `skill`. It talks to
+  `new … [--brief f [--start]]`, `agent <id> "<task>"`, `ls --from .`, `skill`, and for
+  its own stew `link <url>`, `needs <id>`, `done --note n`; `status [--json]`. It talks to
   `STEW_HUB` (`unix:<socket>`) with its stew's id (from `notes/stew.yaml` walking up) and
   `STEW_TOKEN`; the daemon takes a request as that stew's only with its token, and only for
   those calls.
@@ -49,13 +50,25 @@ core in their own dirs. Packages: `nix build .#stew`, `.#stew-box`, `.#herdr-cor
 Commands: `stew new [repos…] --title t [--site s] [--branch[=name]] [--base b] [--brief f
 [--start] [--agent a] [--model m] [--account n]]`, `agent <id> [--agent a] [--model m] [--account n] "<task>"`, `attach
 <id>/<name>`, `skills`, `skill`, `open <id>
-[--site s]`, `remove|close <id> [--force]`, `start <id>|--all`, `stop <id>`, `enter <id>`,
+[--site s]`, `remove <id> [--force]`, `close <id> [--force] [--note n]`, `done <id> --note n`,
+`link <id> <url>`, `needs <id> <other>`, `status [--json]`, `start <id>|--all`, `stop <id>`, `enter <id>`,
 `exec <id> [--no-start] [-t] -- cmd…`, `export <id>|--all [--push]`, `title <id> <title>`, `ls [search] [-l]
 [--closed] [--json]`, `ls --from <id>`, `daemon [--socket p] [--idle-exit s] [--fetch-every s]`.
 `ls` lists every open stew wherever it is (running, stopped, or `removed`: on no site), never
 looking into one: the daemon's state, the drivers', hc's agents, and each stew's notes branch
 as the daemon last fetched it (every minute, and after its own pushes). One line per stew
 (title, short id, site, state, agents); `-l` adds its README as it is, `--json` everything.
+A done stew is in `ls` while it is on a site, else only with `--closed` (state `closed`).
+
+The record in `stew.yaml` (stew writes it; agents use the commands): `started` (set when its
+first agent starts), `links`, `needs` (stews it should be done after; `from` is its parent),
+and `done: {date, note, commits}`. `done` refuses without a note, with anything unpushed,
+and while stews started from it are not done; it records each clone's commit (on no site:
+its recorded branches' heads). `close` is `remove` plus done (note `closed` by default);
+`open` reopens a done stew (on its site already: only that). An old `state: closed` reads
+as done on its `closed:` date. `status` groups every stew: done; waiting (a need not done,
+or a child not done, also while its agents work); in progress (started); ready (not
+started); each with its agents and its status line, the last notes commit's subject.
 `--account n` (claude only, to spread usage over subscriptions) starts claude with
 `CLAUDE_CODE_OAUTH_TOKEN` from `CLAUDE_ACCOUNT_<N>_TOKEN`, which bento's claude preset sets
 per account; its terminal is `claude-<n>-<k>`. None given: `account:` in the config, else

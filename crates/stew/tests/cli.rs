@@ -99,9 +99,11 @@ fn meta(title: &str) -> StewMeta {
         title: title.into(),
         from: None,
         created: "2026-11-14".into(),
-        state: None,
-        closed: None,
+        needs: vec![],
         repos: vec![],
+        started: None,
+        links: vec![],
+        done: None,
     }
 }
 
@@ -210,6 +212,9 @@ fn ls_through_the_daemon() {
     let closed = json(&["ls", "--closed", "--json"]);
     assert_eq!(closed[1]["state"], "closed");
     assert_eq!(closed[1]["closed"], "2026-11-15");
+    // a stew.yaml from before `done`: done on its closed date
+    assert_eq!(closed[1]["done"]["date"], "2026-11-15");
+    assert_eq!(closed[1]["done"]["note"], "closed");
 
     // a search covers closed stews too, and the notes
     assert!(ls(&["ls", "something"]).starts_with("Something else"));

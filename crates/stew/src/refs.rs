@@ -7,7 +7,7 @@
 //! repo the client runs in must exist there; under `--base`, at least one repo must have
 //! it. Default branch: the remote's `HEAD`, else `main`, else `master`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use stew_proto::{Here, RepoRecord, Resolved};
@@ -68,6 +68,31 @@ pub fn ls_remote(remote: &str) -> Result<RemoteRefs> {
     )
     .map_err(|e| fail!("cannot reach {remote}: {e}"))?;
     Ok(RemoteRefs::parse(&out))
+}
+
+/// Each recorded branch's commit on its remote, by its clone's dir (the name's last part);
+/// one that can't be had is a warning.
+pub fn remote_heads(
+    records: &[RepoRecord],
+    warnings: &mut Vec<String>,
+) -> BTreeMap<String, String> {
+    let mut heads = BTreeMap::new();
+    for r in records {
+        let dir = r.name.rsplit('/').next().unwrap_or(&r.name);
+        let refname = format!("refs/heads/{}", r.branch);
+        let out = git(Path::new("/"), ["ls-remote", "--", &r.remote, &refname]);
+        match out.as_deref().map(|o| o.split_whitespace().next()) {
+            Ok(Some(sha)) => {
+                heads.insert(dir.to_string(), sha.to_string());
+            }
+            Ok(None) => warnings.push(format!(
+                "{}: no branch {} on {}",
+                r.name, r.branch, r.remote
+            )),
+            Err(e) => warnings.push(format!("{}: cannot reach {}: {e}", r.name, r.remote)),
+        }
+    }
+    heads
 }
 
 /// `ls_remote` for every repo, in parallel.

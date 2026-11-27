@@ -1,5 +1,5 @@
 //! The hub's bare mirror of the artifacts repo: claiming `stew/<id>`, what `ls` reads, and
-//! closing a stew that is on no site.
+//! changing the stew.yaml of a stew that is on no site (done, link, needs).
 //!
 //! Claiming makes a stew's first commit (`stew.yaml`, `README.md`, `LOG.md`, and `BRIEF.md`
 //! with a brief) with
@@ -165,46 +165,84 @@ impl Mirror {
         Ok(String::from_utf8_lossy(&out).trim().to_string())
     }
 
-    /// Closes a stew that is on no site, on its branch itself: `state: closed`, `closed:
-    /// <date>` and a LOG.md line, one commit on the branch's tip, pushed only if the remote
-    /// still has that tip (`--force-with-lease`). Fetches first.
-    pub fn close(&self, id: &str, date: &str) -> Result<()> {
+    /// Changes the stew.yaml of a stew that is on no site, on its branch itself: `edit`
+    /// changes it and returns a LOG.md line (empty: none), one commit (`message`) on the
+    /// branch's tip, pushed only if the remote still has that tip (`--force-with-lease`).
+    /// Fetches first.
+    pub fn update(
+        &self,
+        id: &str,
+        message: &str,
+        edit: impl FnOnce(&mut StewMeta) -> Result<String>,
+    ) -> Result<()> {
         self.fetch()?;
-        let refname = branch(id);
-        let old = git(&self.dir, ["rev-parse", "--verify", "--quiet", &refname])
-            .map_err(|_| fail!("no tracked stew {id}"))?;
+        let (refname, old) = self.tip(id)?;
         let mut meta = parse_meta(&git(&self.dir, ["show", &format!("{old}:stew.yaml")])?)?;
         if meta.id != id {
             return Err(fail!("stew/{id}: its stew.yaml names {}", meta.id));
         }
-        if meta.is_closed() {
-            return Err(fail!("{id} is closed already"));
+        let line = edit(&mut meta)?;
+        let mut files = vec![("stew.yaml".to_string(), meta_yaml(&meta))];
+        if !line.is_empty() {
+            let mut log = git(&self.dir, ["show", &format!("{old}:LOG.md")]).unwrap_or_default();
+            if !log.is_empty() && !log.ends_with('\n') {
+                log.push('\n');
+            }
+            log.push_str(&format!("{line}\n"));
+            files.push(("LOG.md".into(), log));
         }
-        meta.state = Some(stew_proto::Openness::Closed);
-        meta.closed = Some(date.to_string());
-        let mut log = git(&self.dir, ["show", &format!("{old}:LOG.md")]).unwrap_or_default();
-        if !log.is_empty() && !log.ends_with('\n') {
-            log.push('\n');
-        }
-        log.push_str(&format!("- {date} closed\n"));
-        // the tip's tree with the two files replaced
-        let mut entries: Vec<String> = git(&self.dir, ["ls-tree", &old])?
-            .lines()
-            .filter(|l| !l.ends_with("\tstew.yaml") && !l.ends_with("\tLOG.md"))
-            .map(String::from)
-            .collect();
-        for (name, content) in [("stew.yaml", meta_yaml(&meta)), ("LOG.md", log)] {
-            let sha = self.write(["hash-object", "-w", "--stdin"], content.as_bytes())?;
-            entries.push(format!("100644 blob {sha}\t{name}"));
-        }
-        let tree = self.write(["mktree"], format!("{}\n", entries.join("\n")).as_bytes())?;
-        let out = git_with(
-            &self.dir,
-            ["commit-tree", &tree, "-p", &old, "-m", "stew: closed"],
-            &self.identity(),
-            None,
-        )?;
-        let commit = String::from_utf8_lossy(&out).trim().to_string();
+        let commit = self.commit_on(&old, &files, message)?;
+        self.push_tip(&refname, &old, &commit)
+            .map_err(|e| fail!("cannot push '{message}' of stew/{id}: {e}"))
+    }
+
+    /// `stew/<id>`'s ref and the commit it is at.
+    fn tip(&self, id: &str) -> Result<(String, String)> {
+        let refname = branch(id);
+        let old = git(&self.dir, ["rev-parse", "--verify", "--quiet", &refname])
+            .map_err(|_| fail!("no tracked stew {id}"))?;
+        Ok((refname, old))
+    }
+
+    /// A commit on `old` whose tree is `old`'s with `files` (paths, nested ones too) written.
+    fn commit_on(&self, old: &str, files: &[(String, String)], message: &str) -> Result<String> {
+        // a scratch index of the mirror's own (callers hold the mirror lock)
+        let index = self.dir.join("stew-index");
+        let index_str = index.to_string_lossy().into_owned();
+        let env = [("GIT_INDEX_FILE", index_str.as_str())];
+        let made = (|| {
+            git_with(&self.dir, ["read-tree", old], &env, None)?;
+            for (path, content) in files {
+                let sha = self.write(["hash-object", "-w", "--stdin"], content.as_bytes())?;
+                git_with(
+                    &self.dir,
+                    [
+                        "update-index",
+                        "--add",
+                        "--cacheinfo",
+                        &format!("100644,{sha},{path}"),
+                    ],
+                    &env,
+                    None,
+                )?;
+            }
+            let tree = git_with(&self.dir, ["write-tree"], &env, None)?;
+            let tree = String::from_utf8_lossy(&tree).trim().to_string();
+            let out = git_with(
+                &self.dir,
+                ["commit-tree", &tree, "-p", old, "-m", message],
+                &self.identity(),
+                None,
+            )?;
+            Ok(String::from_utf8_lossy(&out).trim().to_string())
+        })();
+        let _ = fs::remove_file(&index);
+        made
+    }
+
+    /// Pushes `commit` to `refname` only if the remote still has it at `old`, then moves
+    /// the mirror's ref.
+    fn push_tip(&self, refname: &str, old: &str, commit: &str) -> Result<()> {
         git(
             &self.dir,
             [
@@ -214,9 +252,8 @@ impl Mirror {
                 "origin",
                 &format!("{commit}:{refname}"),
             ],
-        )
-        .map_err(|e| fail!("cannot push the close of stew/{id}: {e}"))?;
-        git(&self.dir, ["update-ref", &refname, &commit])?;
+        )?;
+        git(&self.dir, ["update-ref", refname, commit])?;
         Ok(())
     }
 
@@ -260,8 +297,8 @@ impl Mirror {
             .and_then(|m| m.from))
     }
 
-    /// Tracked stews, most recent first: the open ones, with `closed` the closed ones
-    /// too. With `search`, those of either kind whose id, title or any notes file contains
+    /// Tracked stews, most recent first: the open ones (not done), with `closed` the done
+    /// ones too. With `search`, those of either kind whose id, title or any notes file contains
     /// it (case-insensitive). Unreadable `stew.yaml` files are skipped with a warning.
     pub fn tracked(
         &self,
@@ -270,7 +307,7 @@ impl Mirror {
     ) -> Result<(Vec<Tracked>, Vec<String>)> {
         let search = search.map(str::trim).filter(|t| !t.is_empty());
         let (mut out, warnings) =
-            self.load(|meta| search.is_some() || closed || !meta.is_closed())?;
+            self.load(|meta| search.is_some() || closed || !meta.is_done())?;
         if let Some(term) = search {
             let lower = term.to_lowercase();
             let hit = |t: &Tracked| {
@@ -300,7 +337,7 @@ impl Mirror {
         Ok(out.lines().map(String::from).collect())
     }
 
-    /// Every tracked stew, open or closed, most recent first.
+    /// Every tracked stew, open or done, most recent first.
     pub fn every(&self) -> Result<(Vec<Tracked>, Vec<String>)> {
         self.load(|_| true)
     }
@@ -313,20 +350,26 @@ impl Mirror {
             [
                 "for-each-ref",
                 "--sort=-committerdate",
-                "--format=%(refname:lstrip=3) %(committerdate:unix)",
+                "--format=%(refname:lstrip=3) %(committerdate:unix) %(contents:subject)",
                 "refs/heads/stew/",
             ],
         )?;
-        let rows: Vec<(&str, i64)> = listing
+        let rows: Vec<(&str, i64, &str)> = listing
             .lines()
-            .filter_map(|l| l.split_once(' '))
-            .map(|(id, time)| (id, time.parse().unwrap_or(0)))
+            .filter_map(|l| {
+                let mut f = l.splitn(3, ' ');
+                Some((
+                    f.next()?,
+                    f.next()?.parse().unwrap_or(0),
+                    f.next().unwrap_or(""),
+                ))
+            })
             .collect();
-        let ids: Vec<&str> = rows.iter().map(|(id, _)| *id).collect();
+        let ids: Vec<&str> = rows.iter().map(|(id, _, _)| *id).collect();
         let files = self.read_files(&ids, &["stew.yaml", "README.md"])?;
         let mut warnings = Vec::new();
         let mut out = Vec::new();
-        for ((id, updated), mut found) in rows.iter().zip(files) {
+        for ((id, updated, subject), mut found) in rows.iter().zip(files) {
             let readme = found.pop().flatten();
             let meta = match found.pop().flatten() {
                 Some(text) => parse_meta(&text),
@@ -351,6 +394,7 @@ impl Mirror {
             out.push(Tracked {
                 meta,
                 updated: *updated,
+                subject: subject.to_string(),
                 readme: readme.unwrap_or_default(),
             });
         }

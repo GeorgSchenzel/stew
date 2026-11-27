@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
 use clap::{Parser, Subcommand};
-use stew_proto::show::{printable, table};
+use stew_proto::show::{printable, status, table};
 use stew_proto::{Call, ErrorKind, Here, Reply, Request, StewMeta};
 
 /// Stews: workspaces of repo clones in a box (the client inside a stew).
@@ -71,6 +71,20 @@ enum Cmd {
     Ls {
         #[arg(long, required = true)]
         from: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mark this stew done: what came of it (everything pushed first)
+    Done {
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Add a link (a PR, a doc) to this stew
+    Link { url: String },
+    /// Record that this stew should be done after another
+    Needs { id: String },
+    /// Every stew by group: done, in progress, ready, waiting
+    Status {
         #[arg(long)]
         json: bool,
     },
@@ -207,6 +221,36 @@ fn run(cli: Cli) -> Result<(), Failure> {
             }
             other => Err(unexpected(other)),
         },
+        Cmd::Done { note } => done(call(Call::Done {
+            id: ".".into(),
+            note: note.unwrap_or_default(),
+        })?),
+        Cmd::Link { url } => done(call(Call::Link {
+            id: ".".into(),
+            url,
+        })?),
+        Cmd::Needs { id } => done(call(Call::Needs {
+            id: ".".into(),
+            need: id,
+        })?),
+        Cmd::Status { json } => match call(Call::Status)? {
+            Reply::Listed {
+                stews,
+                creations,
+                warnings,
+            } => {
+                warn(&warnings);
+                if json {
+                    let v = serde_json::json!({"stews": stews, "creations": creations});
+                    let text = serde_json::to_string_pretty(&v).map_err(|e| (1, e.to_string()))?;
+                    println!("{text}");
+                } else {
+                    print!("{}", status(&stews));
+                }
+                Ok(())
+            }
+            other => Err(unexpected(other)),
+        },
         Cmd::Ls { from, json } => match call(Call::LsFrom { id: from })? {
             Reply::Listed {
                 stews,
@@ -225,6 +269,16 @@ fn run(cli: Cli) -> Result<(), Failure> {
             }
             other => Err(unexpected(other)),
         },
+    }
+}
+
+fn done(r: Reply) -> Result<(), Failure> {
+    match r {
+        Reply::Done { warnings } => {
+            warn(&warnings);
+            Ok(())
+        }
+        other => Err(unexpected(other)),
     }
 }
 

@@ -648,6 +648,124 @@ fn agents_start_stews_from_inside_one() {
     assert!(t.machines().is_empty());
 }
 
+/// The stew model from inside stews: `started` with the first agent, a parent waiting on
+/// its children (also while its agents work), `done` from the stew itself, only its own.
+#[test]
+fn done_and_status_from_inside_stews() {
+    let t = setup(false);
+    let parent = t
+        .ok(&["new", "a", "--title", "Parent"])
+        .stdout
+        .trim()
+        .to_string();
+    let tracked = |id: &str, path: &str| {
+        t.env
+            .git(&t.notes, &["show", &format!("refs/heads/stew/{id}:{path}")])
+    };
+    assert!(!tracked(&parent, "stew.yaml").contains("started:"));
+    // its first agent starts it (and only the first writes it)
+    t.ok(&["agent", &parent, "go"]);
+    t.ok(&["agent", &parent, "more"]);
+    let yaml = tracked(&parent, "stew.yaml");
+    assert!(yaml.contains("started: 20"), "{yaml}");
+    assert_eq!(tracked(&parent, "LOG.md").matches(" started").count(), 1);
+    // a child started with its agent: started in its claim
+    let r = t.inside(
+        &parent,
+        &["new", "a", "--title", "Child", "--brief", "-", "--start"],
+        Some(b"b"),
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let child = r.stdout.trim().to_string();
+    assert!(tracked(&child, "stew.yaml").contains("started: 20"));
+
+    let status = |id: &str| -> Value {
+        let r = t.inside(id, &["status", "--json"], None);
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        let v: Value = serde_json::from_str(&r.stdout).unwrap();
+        v
+    };
+    let mut v = Value::Null;
+    wait_for("the child in the mirror", 10, || {
+        v = status(&parent);
+        v["stews"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == child.as_str())
+    });
+    assert_eq!(T::live(&v, &parent)["group"], "waiting", "{v}");
+    assert_eq!(T::live(&v, &parent)["waiting"][0], child.as_str());
+    assert_eq!(T::live(&v, &child)["group"], "in_progress");
+    let human = t.inside(&parent, &["status"], None).stdout;
+    assert!(human.contains("In progress\n  Child"), "{human}");
+    assert!(human.contains("Waiting\n  Parent"), "{human}");
+
+    // the parent is not done (nor closed) while its child is open
+    let r = t.inside(&parent, &["done", "--note", "all of it"], None);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(
+        r.stderr.contains("not done yet") && r.stderr.contains(&child),
+        "{}",
+        r.stderr
+    );
+    let r = t.stew(&["close", &parent]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(t.stews.join(&parent).exists());
+
+    // the child links, then marks itself done; never another stew
+    let r = t.inside(&child, &["link", "https://example.com/pr/2"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = t.inside(&child, &["done"], None);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(r.stderr.contains("needs a note"), "{}", r.stderr);
+    let token = t.token(&child);
+    for call in [
+        Call::Done {
+            id: parent.clone(),
+            note: "x".into(),
+        },
+        Call::Link {
+            id: parent.clone(),
+            url: "https://x".into(),
+        },
+        Call::Needs {
+            id: parent.clone(),
+            need: child.clone(),
+        },
+    ] {
+        let r = t.raw(&Request {
+            stew: Some(child.clone()),
+            token: Some(token.clone()),
+            progress: false,
+            call,
+        });
+        assert!(
+            matches!(&r, Reply::Error { kind: ErrorKind::Refused, message } if message.contains("only its own")),
+            "{r:?}"
+        );
+    }
+    let r = t.inside(&child, &["done", "--note", "it is there"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let yaml = tracked(&child, "stew.yaml");
+    assert!(yaml.contains("note: it is there"), "{yaml}");
+    assert!(yaml.contains("https://example.com/pr/2"), "{yaml}");
+    let fs_yaml = fs::read_to_string(t.stews.join(&child).join("notes/stew.yaml")).unwrap();
+    assert_eq!(fs_yaml.trim_end(), yaml, "committed in the stew");
+
+    // now the parent works on, and can be done
+    wait_for("the parent in progress", 10, || {
+        T::live(&status(&parent), &parent)["group"] == "in_progress"
+    });
+    let r = t.inside(&parent, &["done", "--note", "all of it"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = t.inside(&parent, &["status"], None);
+    assert!(r.stdout.starts_with("Done\n"), "{}", r.stdout);
+    for id in [&parent, &child] {
+        t.ok(&["remove", id]);
+    }
+}
+
 #[test]
 fn the_token_and_what_a_stew_may_ask() {
     let t = setup(false);
@@ -768,6 +886,7 @@ fn the_token_and_what_a_stew_may_ask() {
         Call::Close {
             id: b.clone(),
             force: true,
+            note: None,
         },
         Call::Stop { id: b.clone() },
         Call::Start { id: None },
@@ -1019,7 +1138,7 @@ fn work_done_while_removing_is_not_lost() {
     let r = t.ok(&["close", "--force", &id]);
     assert!(r.stderr.contains("lost (--force)"), "{}", r.stderr);
     assert!(!t.stews.join(&id).exists());
-    assert!(tracked("stew.yaml").contains("state: closed"));
+    assert!(tracked("stew.yaml").contains("note: closed"));
     assert_eq!(tracked("LOG.md").matches("closed").count(), 1);
 }
 
@@ -1058,12 +1177,16 @@ fn a_pushed_from_takes_over_no_stew() {
         ],
     );
     let yaml = fs::read_to_string(work.join("stew.yaml")).unwrap();
+    // where stew writes `from` (after the title), so stew's own later commits rebase onto it
     let yaml: String = yaml
         .lines()
         .filter(|l| !l.starts_with("from:"))
-        .map(|l| format!("{l}\n"))
+        .map(|l| match l.starts_with("title:") {
+            true => format!("{l}\nfrom: {a}\n"),
+            false => format!("{l}\n"),
+        })
         .collect();
-    fs::write(work.join("stew.yaml"), format!("{yaml}from: {a}\n")).unwrap();
+    fs::write(work.join("stew.yaml"), yaml).unwrap();
     std::thread::sleep(Duration::from_millis(1100));
     t.env.git(&work, &["commit", "-qam", "spoof"]);
     t.env.git(
@@ -1108,7 +1231,7 @@ fn a_pushed_from_takes_over_no_stew() {
     t.env.git(&work, &["fetch", "-q", "origin", &branch]);
     t.env.git(&work, &["reset", "-q", "--hard", "FETCH_HEAD"]);
     let yaml = fs::read_to_string(work.join("stew.yaml")).unwrap();
-    assert!(yaml.contains("state: closed"), "{yaml}");
+    assert!(yaml.contains("note: closed"), "{yaml}");
     let yaml: String = yaml
         .lines()
         .filter(|l| !l.starts_with("from:"))

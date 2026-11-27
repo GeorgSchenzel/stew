@@ -29,9 +29,11 @@ mod tests {
             title: "Port forwarding".into(),
             from: from.map(String::from),
             created: "2026-11-14".into(),
-            state: None,
-            closed: None,
+            needs: vec![],
             repos: vec![],
+            started: None,
+            links: vec![],
+            done: None,
         }
     }
 

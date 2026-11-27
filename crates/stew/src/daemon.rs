@@ -163,6 +163,9 @@ impl Hub {
                 | Call::Close { .. }
                 | Call::Stop { .. }
                 | Call::Title { .. }
+                | Call::Done { .. }
+                | Call::Link { .. }
+                | Call::Needs { .. }
         );
         let reply = self.dispatch_call(call, caller);
         if pushes && let Err(e) = self.fetch_mirror() {
@@ -275,8 +278,22 @@ impl Hub {
             Call::Open { id, site } => {
                 self.open_stew(&self.full_id(&config, &id)?, site.as_deref())
             }
-            Call::Remove { id, force } => self.remove(&self.full_id(&config, &id)?, force, false),
-            Call::Close { id, force } => self.remove(&self.full_id(&config, &id)?, force, true),
+            Call::Remove { id, force } => self.remove(&self.full_id(&config, &id)?, force, None),
+            Call::Close { id, force, note } => {
+                let note = note.as_deref().map(str::trim).filter(|n| !n.is_empty());
+                self.remove(
+                    &self.full_id(&config, &id)?,
+                    force,
+                    Some(note.unwrap_or("closed")),
+                )
+            }
+            Call::Done { id, note } => self.done(&self.named(&config, caller, &id)?, &note),
+            Call::Link { id, url } => self.link(&self.named(&config, caller, &id)?, &url),
+            Call::Needs { id, need } => self.needs(
+                &self.named(&config, caller, &id)?,
+                &self.full_id(&config, &need)?,
+            ),
+            Call::Status => self.status(),
             Call::Start { id } => {
                 let id = id.map(|i| self.full_id(&config, &i)).transpose()?;
                 self.start(id.as_deref())
@@ -329,6 +346,25 @@ impl Hub {
                 "no stew {arg} (no id ends in -{arg}; `stew ls --all` lists them)"
             )),
             many => Err(fail!("{arg} names several stews: {}", many.join(", "))),
+        }
+    }
+
+    /// The stew a call that changes one names: `.` is the caller's own, and a stew's client
+    /// may name only that.
+    fn named(&self, config: &Config, caller: Option<&str>, arg: &str) -> Result<String> {
+        match (caller, arg) {
+            (Some(c), ".") => Ok(c.to_string()),
+            (None, ".") => Err(fail!("`.` needs a stew (run it in one)")),
+            (Some(c), a) => {
+                let id = self.full_id(config, a)?;
+                if id != c {
+                    return Err(Error::Refused(format!(
+                        "a stew changes only its own record, not {id}'s"
+                    )));
+                }
+                Ok(id)
+            }
+            (None, a) => self.full_id(config, a),
         }
     }
 

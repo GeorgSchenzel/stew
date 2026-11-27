@@ -5,8 +5,8 @@
 # remove: the host driver) or `none` (no local path survives: a box).
 #
 # Output, one item per line:
-#   R <dir>\t<remote url>\t<branch>\t<its default>   a clone (the snapshot); its remote is
-#                                                   origin, else its only one
+#   R <dir>\t<remote url>\t<branch>\t<its default>\t<HEAD commit>   a clone (the snapshot);
+#                                                   its remote is origin, else its only one
 #   Y <line>   notes/stew.yaml        N <line>   notes/README.md
 #   F <where>: <what>   something a remove would lose (check)
 #   W <message>
@@ -399,7 +399,8 @@ for d in * .[!.]* ..?*; do
 		fi
 		br=$(g -C "$d" symbolic-ref -q --short HEAD 2>/dev/null) || br=""
 		def=$(g -C "$d" symbolic-ref -q --short "refs/remotes/$rem/HEAD" 2>/dev/null) || def=""
-		printf 'R %s\t%s\t%s\t%s\n' "$d" "$url" "$br" "${def#"$rem"/}"
+		head=$(g -C "$d" rev-parse -q --verify HEAD 2>/dev/null) || head=""
+		printf 'R %s\t%s\t%s\t%s\t%s\n' "$d" "$url" "$br" "${def#"$rem"/}" "$head"
 		[ "$mode" = check ] && check_repo "$d" "$d"
 	elif [ "$mode" = check ]; then
 		# an empty dir (lost+found on a fresh disk) holds nothing to lose

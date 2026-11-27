@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 use stew::daemon::{self, Hub};
 use stew::error::{Error, Result};
 use stew::paths::Paths;
-use stew_proto::show::{printable, table};
+use stew_proto::show::{printable, status, table};
 use stew_proto::{Call, Here, Reply, Request};
 
 /// Stews: workspaces of repo clones in a box.
@@ -70,7 +70,8 @@ enum Cmd {
     Skills,
     /// Print the stew skill
     Skill,
-    /// Recreate a tracked stew on a site, on its recorded branches; reopens a closed one
+    /// Recreate a tracked stew on a site, on its recorded branches; reopens a done one (one
+    /// on a site already: only reopens it)
     Open {
         id: String,
         #[arg(long)]
@@ -83,11 +84,29 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
-    /// `remove`, and mark it closed
+    /// `remove`, and mark it done (unless it is)
     Close {
         id: String,
         #[arg(long)]
         force: bool,
+        /// Its done note (default: `closed`)
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Mark a stew done: what came of it, with its clones' commits (all pushed first)
+    Done {
+        id: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Add a link (a PR, a doc) to a stew
+    Link { id: String, url: String },
+    /// Record that a stew should be done after another
+    Needs { id: String, need: String },
+    /// Every stew by group: done, in progress, ready, waiting
+    Status {
+        #[arg(long)]
+        json: bool,
     },
     /// Start a stew, or every stew on a site
     Start {
@@ -262,7 +281,34 @@ fn run(cli: Cli) -> Result<u8> {
         }
         Cmd::Open { id, site } => created(call(&paths, Call::Open { id, site })?),
         Cmd::Remove { id, force } => done(call(&paths, Call::Remove { id, force })?),
-        Cmd::Close { id, force } => done(call(&paths, Call::Close { id, force })?),
+        Cmd::Close { id, force, note } => done(call(&paths, Call::Close { id, force, note })?),
+        Cmd::Done { id, note } => done(call(
+            &paths,
+            Call::Done {
+                id,
+                note: note.unwrap_or_default(),
+            },
+        )?),
+        Cmd::Link { id, url } => done(call(&paths, Call::Link { id, url })?),
+        Cmd::Needs { id, need } => done(call(&paths, Call::Needs { id, need })?),
+        Cmd::Status { json } => {
+            let Reply::Listed {
+                stews,
+                creations,
+                warnings,
+            } = call(&paths, Call::Status)?
+            else {
+                return Err(Error::Fail("unexpected reply from the daemon".into()));
+            };
+            warn(&warnings);
+            if json {
+                let v = serde_json::json!({"stews": stews, "creations": creations});
+                println!("{}", serde_json::to_string_pretty(&v).expect("serializes"));
+            } else {
+                print!("{}", status(&stews));
+            }
+            Ok(0)
+        }
         Cmd::Start { id, .. } => done(call(&paths, Call::Start { id })?),
         Cmd::Export { id, push, .. } => match call(&paths, Call::Export { id, push })? {
             Reply::Exported { lines, warnings } => {

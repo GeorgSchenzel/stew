@@ -5,6 +5,7 @@
 //! then closes. Nobody half-closes (a guest `SHUT_WR` can
 //! truncate buffered data on a channel), so a message ends at its newline, never at EOF.
 
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -18,7 +19,7 @@ pub mod show;
 pub const SKILL: &str = include_str!("../../../skills/stew/SKILL.md");
 
 /// Bumped when a request or reply changes incompatibly.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// The longest request line the daemon reads (a brief travels inside one).
 pub const MAX_REQUEST: u64 = 4 << 20;
@@ -99,7 +100,8 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account: Option<String>,
     },
-    /// A tracked stew recreated on a site; a closed one is reopened.
+    /// A tracked stew recreated on a site; a done one is reopened (one on a site already:
+    /// only reopened).
     Open {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,12 +113,25 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         force: bool,
     },
-    /// `Remove` plus `state: closed` and a LOG.md line.
+    /// `Remove`, and marked done (unless it is) with `note` (default `closed`) and a LOG.md
+    /// line.
     Close {
         id: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         force: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
+    /// Marks a stew done with a note, its clones' commits and the date, once everything in it
+    /// is pushed and every stew started from it is done. `id` `.`: the caller's own (from a
+    /// stew's client, only that).
+    Done { id: String, note: String },
+    /// Adds a URL to a stew's `links` (`id` as for `Done`).
+    Link { id: String, url: String },
+    /// Adds a stew to the ones a stew should be done after (`id` as for `Done`).
+    Needs { id: String, need: String },
+    /// Every tracked stew with its group (done, in progress, ready, waiting), as `Listed`.
+    Status,
     /// The driver's start: one stew, or every stew on a site with `id: None`.
     Start {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -190,6 +205,10 @@ impl Call {
                 | Call::New { .. }
                 | Call::Agent { .. }
                 | Call::LsFrom { .. }
+                | Call::Done { .. }
+                | Call::Link { .. }
+                | Call::Needs { .. }
+                | Call::Status
         )
     }
 }
@@ -228,7 +247,7 @@ pub enum Reply {
     },
     /// The caller's stew.
     Info {
-        stew: Listed,
+        stew: Box<Listed>,
         /// Its clones and their branches, live.
         repos: Vec<LiveRepo>,
         /// The site's driver (`bento`, `host`).
@@ -283,11 +302,32 @@ pub struct Listed {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
     /// On a site: `running`, `stopped`, `missing`, `unreachable`, or the driver's own
-    /// word. On none: `removed`, or `closed`.
+    /// word. On none: `removed`, or `closed` (done).
     pub state: String,
-    /// With `state: closed`: when, `YYYY-MM-DD`.
+    /// With `state: closed`: when it was done, `YYYY-MM-DD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<String>,
+    /// From its stew.yaml as last fetched: when its first agent started (none: planned).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<DoneRecord>,
+    #[serde(default)]
+    pub needs: Vec<String>,
+    #[serde(default)]
+    pub links: Vec<String>,
+    #[serde(default)]
+    pub repos: Vec<RepoRecord>,
+    /// The subject of the last commit on its notes branch: its status line.
+    #[serde(default)]
+    pub subject: String,
+    /// From `status` only: `done`, `in_progress`, `ready` or `waiting`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// From `status` only: what it waits for, its needs not done and then the stews
+    /// started from it that are not done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<String>,
     /// Unix time of the last commit on its notes branch (0: unknown).
     pub updated: i64,
     /// Its `notes/README.md` as last fetched, unparsed.
@@ -354,8 +394,10 @@ pub struct Resolved {
     pub branch: String,
 }
 
-/// `notes/stew.yaml`: a stew's tracking record.
+/// `notes/stew.yaml`: a stew's tracking record. One written before `done` existed, with
+/// `state: closed` and `closed: <date>`, reads as done on that date (note `closed`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "StewYaml")]
 pub struct StewMeta {
     pub id: String,
     pub title: String,
@@ -363,27 +405,82 @@ pub struct StewMeta {
     pub from: Option<String>,
     /// `YYYY-MM-DD`.
     pub created: String,
-    /// Absent means open.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub state: Option<Openness>,
-    /// With `state: closed`: when, `YYYY-MM-DD`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub closed: Option<String>,
+    /// The stews it should be done after.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
     #[serde(default)]
     pub repos: Vec<RepoRecord>,
+    /// When its first agent started, `YYYY-MM-DD`; absent: planned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<DoneRecord>,
 }
 
 impl StewMeta {
-    pub fn is_closed(&self) -> bool {
-        self.state == Some(Openness::Closed)
+    pub fn is_done(&self) -> bool {
+        self.done.is_some()
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Openness {
-    Open,
-    Closed,
+/// A stew finished with a note (not necessarily merged).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DoneRecord {
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    pub note: String,
+    /// Each clone's commit when it was done, by its dir.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub commits: BTreeMap<String, String>,
+}
+
+/// stew.yaml as read: today's fields and the old `state`/`closed`.
+#[derive(Deserialize)]
+struct StewYaml {
+    id: String,
+    title: String,
+    #[serde(default)]
+    from: Option<String>,
+    created: String,
+    #[serde(default)]
+    needs: Vec<String>,
+    #[serde(default)]
+    repos: Vec<RepoRecord>,
+    #[serde(default)]
+    started: Option<String>,
+    #[serde(default)]
+    links: Vec<String>,
+    #[serde(default)]
+    done: Option<DoneRecord>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    closed: Option<String>,
+}
+
+impl From<StewYaml> for StewMeta {
+    fn from(y: StewYaml) -> Self {
+        let done = y.done.or_else(|| {
+            (y.state.as_deref() == Some("closed")).then(|| DoneRecord {
+                date: y.closed.unwrap_or_else(|| y.created.clone()),
+                note: "closed".into(),
+                commits: BTreeMap::new(),
+            })
+        });
+        StewMeta {
+            id: y.id,
+            title: y.title,
+            from: y.from,
+            created: y.created,
+            needs: y.needs,
+            repos: y.repos,
+            started: y.started,
+            links: y.links,
+            done,
+        }
+    }
 }
 
 /// A repo in the snapshot: catalog name, normalized remote, branch.
@@ -401,6 +498,9 @@ pub struct Tracked {
     pub meta: StewMeta,
     /// Unix time of the last commit on its notes branch (for recency).
     pub updated: i64,
+    /// That commit's subject.
+    #[serde(default)]
+    pub subject: String,
     pub readme: String,
 }
 
@@ -513,17 +613,53 @@ mod tests {
                 title: "A".into(),
                 from: None,
                 created: "2026-11-14".into(),
-                state: None,
-                closed: None,
+                needs: vec![],
                 repos: vec![],
+                started: None,
+                links: vec![],
+                done: None,
             },
             updated: 1,
+            subject: "created: A".into(),
             readme: "# A\n".into(),
         };
         let v = serde_json::to_value(&t).unwrap();
         assert_eq!(v["id"], "a-k3fq");
         assert_eq!(v["readme"], "# A\n");
-        assert!(v.get("from").is_none() && v.get("state").is_none());
-        assert!(!t.meta.is_closed());
+        assert!(v.get("from").is_none() && v.get("done").is_none());
+        assert!(!t.meta.is_done());
+    }
+
+    #[test]
+    fn closed_reads_as_done() {
+        let meta = |extra: &str| -> StewMeta {
+            serde_json::from_str(&format!(
+                r#"{{"id":"a-k3fq","title":"A","created":"2026-11-14"{extra}}}"#
+            ))
+            .unwrap()
+        };
+        let old = meta(r#","state":"closed","closed":"2026-11-15""#);
+        assert_eq!(
+            old.done,
+            Some(DoneRecord {
+                date: "2026-11-15".into(),
+                note: "closed".into(),
+                commits: BTreeMap::new(),
+            })
+        );
+        // written back without the old fields
+        let v = serde_json::to_value(&old).unwrap();
+        assert!(v.get("state").is_none() && v.get("closed").is_none());
+        assert_eq!(v["done"]["date"], "2026-11-15");
+        assert_eq!(
+            meta(r#","state":"closed""#).done.unwrap().date,
+            "2026-11-14"
+        );
+        assert!(!meta(r#","state":"open""#).is_done());
+        // `done` wins over an old `state`
+        let both = meta(
+            r#","state":"closed","closed":"2026-11-15","done":{"date":"2026-12-01","note":"n"}"#,
+        );
+        assert_eq!(both.done.unwrap().note, "n");
     }
 }

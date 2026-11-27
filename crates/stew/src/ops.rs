@@ -1,5 +1,5 @@
-//! The hub's commands on stews: new, open, remove, close, start, stop, title, ls, and where
-//! `exec`/`enter` run. The daemon reaches a stew only through its site's driver; all git in
+//! The hub's commands on stews: new, open, remove, close, start, stop, title, ls, status,
+//! done, link, needs, and where `exec`/`enter` run. The daemon reaches a stew only through its site's driver; all git in
 //! clones and `notes/` runs where the stew lives, through `exec` (`inspect`).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use stew_proto::{
-    AgentInfo, CreationInfo, Here, Listed, LiveRepo, Openness, Reply, RepoRecord, Resolved,
+    AgentInfo, CreationInfo, DoneRecord, Here, Listed, LiveRepo, Reply, RepoRecord, Resolved,
     StewMeta, Tracked,
 };
 
@@ -229,9 +229,12 @@ impl Hub {
             title,
             from: a.from,
             created: id::today(),
-            state: None,
-            closed: None,
+            needs: vec![],
             repos: records(&resolved),
+            // its first agent starts with it
+            started: a.start.then(id::today),
+            links: vec![],
+            done: None,
         };
         let id = {
             let mirror = self.mirror(&config)?;
@@ -275,15 +278,16 @@ impl Hub {
     pub fn open_stew(&self, id: &str, site: Option<&str>) -> Result<Reply> {
         id::check(id)?;
         let config = Config::load(&self.paths)?;
-        if let Some(p) = self
+        let on = self
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .state
             .stews
             .get(id)
-        {
-            return Err(fail!("stew {id} is already on site {}", p.site));
+            .map(|p| p.site.clone());
+        if let Some(on) = on {
+            return self.reopen_placed(&config, id, &on);
         }
         let artifacts = self.artifacts(&config)?;
         let (site, driver) = self.driver(&config, site)?;
@@ -303,9 +307,8 @@ impl Hub {
             let _lock = self.mirror_lock();
             mirror.claimed_from(id)?
         };
-        let reopen = meta.is_closed().then(|| StewMeta {
-            state: Some(Openness::Open),
-            closed: None,
+        let reopen = meta.is_done().then(|| StewMeta {
+            done: None,
             from: from.clone(),
             ..meta.clone()
         });
@@ -479,28 +482,52 @@ impl Hub {
         f.state.stews.contains_key(id)
     }
 
-    /// `close` for a stew on no site: nothing to check or export, only its branch.
-    fn close_tracked(&self, config: &Config, id: &str) -> Result<Reply> {
+    /// `close` for a stew on no site: nothing to check or export, only its branch (its
+    /// commits are its recorded branches' heads on their remotes).
+    fn close_tracked(
+        &self,
+        config: &Config,
+        id: &str,
+        note: &str,
+        mut warnings: Vec<String>,
+    ) -> Result<Reply> {
         id::check(id)?;
         let _busy = self.busy(id)?;
-        progress(&format!("{id}: marking it closed on its notes branch"));
+        progress(&format!("{id}: marking it done on its notes branch"));
         let mirror = self.mirror(config)?;
         let _lock = self.mirror_lock();
         mirror.ensure()?;
-        mirror.close(id, &id::today())?;
-        Ok(Reply::Done { warnings: vec![] })
+        let today = id::today();
+        mirror.update(id, "stew: closed", |meta| {
+            if meta.is_done() {
+                return Err(fail!("{id} is closed already"));
+            }
+            meta.done = Some(DoneRecord {
+                date: today.clone(),
+                note: note.to_string(),
+                commits: refs::remote_heads(&meta.repos, &mut warnings),
+            });
+            Ok(format!("- {today} closed"))
+        })?;
+        Ok(Reply::Done { warnings })
     }
 
-    /// `remove`, and with `close` also `state: closed` and a LOG.md line.
-    pub fn remove(&self, id: &str, force: bool, close: bool) -> Result<Reply> {
+    /// `remove`, and with `close` (its note) also marked done (unless it is) and a LOG.md
+    /// line.
+    pub fn remove(&self, id: &str, force: bool, close: Option<&str>) -> Result<Reply> {
         let config = Config::load(&self.paths)?;
-        if close && !self.is_placed(id) {
-            return self.close_tracked(&config, id);
+        let mut warnings = Vec::new();
+        if close.is_some() {
+            self.refuse_open_children(&config, id, "closed", &mut warnings)?;
+        }
+        if let Some(note) = close
+            && !self.is_placed(id)
+        {
+            return self.close_tracked(&config, id, note, warnings);
         }
         let (placed, driver) = self.placed(&config, id)?;
         let _busy = self.busy(id)?;
         let t = target(id, &placed.token);
-        let mut warnings = Vec::new();
         let rt = runtime::for_config(&config);
 
         // a first check: a refusal here changes nothing
@@ -569,7 +596,7 @@ impl Hub {
                     Ok(()) => {}
                     Err(e) if force => {
                         warnings.push(format!("no snapshot (--force): {e}"));
-                        if close {
+                        if close.is_some() {
                             warnings.push(format!("{id} is not marked closed"));
                         }
                     }
@@ -583,7 +610,9 @@ impl Hub {
                     }
                 }
             }
-            None if close => warnings.push(format!("{id} is not marked closed: no snapshot")),
+            None if close.is_some() => {
+                warnings.push(format!("{id} is not marked closed: no snapshot"))
+            }
             None => {}
         }
         progress(&format!("{id}: removing it from {}", placed.site));
@@ -594,25 +623,27 @@ impl Hub {
         Ok(Reply::Done { warnings })
     }
 
-    /// Writes `stew.yaml` from what is in the root and pushes it (`close`: closed, a LOG
-    /// line).
+    /// Writes `stew.yaml` from what is in the root and pushes it (`close`: done with that
+    /// note unless it is, a LOG line).
     fn snapshot(
         &self,
         config: &Config,
         driver: &dyn Driver,
         t: &Target,
         look: &Look,
-        close: bool,
+        close: Option<&str>,
         warnings: &mut Vec<String>,
     ) -> Result<()> {
         let mut meta = self.current_meta(config, look, &t.id, warnings)?;
-        let cat = Catalog::load(&self.paths, config).ok();
-        let (repos, more) = inspect::snapshot(&look.repos, &meta.repos, cat.as_ref());
-        warnings.extend(more);
-        meta.repos = repos;
-        let (message, line) = if close {
-            meta.state = Some(Openness::Closed);
-            meta.closed = Some(id::today());
+        self.snapshot_repos(config, &mut meta, look, warnings);
+        let (message, line) = if let Some(note) = close {
+            if meta.done.is_none() {
+                meta.done = Some(DoneRecord {
+                    date: id::today(),
+                    note: note.to_string(),
+                    commits: heads(look),
+                });
+            }
             (
                 "stew: closed".to_string(),
                 format!("- {} closed", id::today()),
@@ -621,6 +652,20 @@ impl Hub {
             ("stew: snapshot".to_string(), String::new())
         };
         commit(driver, t, &meta, &message, &line)
+    }
+
+    /// `meta.repos` from the clones in the root.
+    fn snapshot_repos(
+        &self,
+        config: &Config,
+        meta: &mut StewMeta,
+        look: &Look,
+        warnings: &mut Vec<String>,
+    ) {
+        let cat = Catalog::load(&self.paths, config).ok();
+        let (repos, more) = inspect::snapshot(&look.repos, &meta.repos, cat.as_ref());
+        warnings.extend(more);
+        meta.repos = repos;
     }
 
     /// `stew.yaml` as the stew has it, else as the notes branch has it.
@@ -718,8 +763,7 @@ impl Hub {
                     warnings.push(format!("sessions not exported: {e}"));
                 }
                 self.publish(&config, true, &mut warnings);
-                if let Err(e) =
-                    self.snapshot(&config, driver.as_ref(), &t, &l, false, &mut warnings)
+                if let Err(e) = self.snapshot(&config, driver.as_ref(), &t, &l, None, &mut warnings)
                 {
                     warnings.push(format!("no snapshot: {e}"));
                 }
@@ -790,20 +834,23 @@ impl Hub {
     pub fn ls(&self, search: Option<&str>, closed: bool) -> Result<Reply> {
         let config = Config::load(&self.paths)?;
         let mut warnings = Vec::new();
-        let tracked = self.mirror_cached(&config, search, closed, &mut warnings);
+        let mut tracked = self.mirror_cached(&config, search, true, &mut warnings);
         let (placed, creations) = {
             let f = self.state.lock().unwrap_or_else(|p| p.into_inner());
             (f.state.stews.clone(), f.state.creations.clone())
         };
+        // a done stew is listed while it is on a site, else only with `closed` (a search
+        // finds it too)
+        let searching = search.is_some_and(|s| !s.trim().is_empty());
+        if !closed && !searching {
+            tracked.retain(|t| !t.meta.is_done() || placed.contains_key(&t.meta.id));
+        }
         // a stew on a site the mirror doesn't show (not fetched yet, or unreadable) is
-        // listed all the same, unless a search or a closed record left it out
+        // listed all the same, unless a search left it out
         let shown: BTreeSet<&str> = tracked.iter().map(|t| t.meta.id.as_str()).collect();
-        let hidden = |id: &str| {
-            search.is_some_and(|s| !s.trim().is_empty()) || self.is_tracked_closed(&config, id)
-        };
         let extra: Vec<&String> = placed
             .keys()
-            .filter(|id| !shown.contains(id.as_str()) && !hidden(id))
+            .filter(|id| !shown.contains(id.as_str()) && !searching)
             .collect();
         let rows: Vec<(&str, Option<&Tracked>)> = tracked
             .iter()
@@ -811,37 +858,15 @@ impl Hub {
             .chain(extra.iter().map(|id| (id.as_str(), None)))
             .collect();
         let stews = self.listed(&config, &rows, &placed, &mut warnings);
-        let creations = creations
-            .into_iter()
-            .map(|(id, c)| CreationInfo {
-                id,
-                state: match c.state {
-                    Progress::Running => "running".into(),
-                    Progress::Failed => "failed".into(),
-                },
-                started: c.started,
-                error: c.error,
-            })
-            .collect();
         Ok(Reply::Listed {
             stews,
-            creations,
+            creations: creation_infos(creations),
             warnings,
         })
     }
 
-    /// Whether the mirror (as last fetched) has `id` closed.
-    fn is_tracked_closed(&self, config: &Config, id: &str) -> bool {
-        let Ok(mirror) = self.mirror(config) else {
-            return false;
-        };
-        mirror
-            .every()
-            .map(|(all, _)| all.iter().any(|t| t.meta.id == id && t.meta.is_closed()))
-            .unwrap_or(false)
-    }
-
-    /// The rows for `ls`: open stews first, then closed ones, each most recent first. A
+    /// The rows for `ls`: open stews first, then closed ones (done, on no site), each most
+    /// recent first. A
     /// stew on a site shows its driver's state (asked in parallel, never starting it),
     /// one on none `removed` or `closed`.
     fn listed(
@@ -948,7 +973,7 @@ impl Hub {
         };
         let root = driver.root(&t)?;
         Ok(Reply::Info {
-            stew,
+            stew: Box::new(stew),
             repos,
             driver: placed_driver_word(&config, &placed.site),
             root,
@@ -990,6 +1015,7 @@ impl Hub {
             progress(&format!("{id}: starting (when stopped) and connecting"));
             warnings.extend(driver.start(&t)?);
             rt.connect(id, &runtime::via(id), &driver.root(&t)?)?;
+            self.mark_started(&config, driver.as_ref(), &t, &mut warnings);
         }
         progress(&format!("{id}: starting {agent}"));
         let address = rt.run(id, &agent, &argv, &driver.root(&t)?)?;
@@ -1060,6 +1086,296 @@ impl Hub {
             creations: vec![],
             warnings,
         })
+    }
+}
+
+impl Hub {
+    /// Changes a stew's stew.yaml where it is: in its `notes/` on its site (started if
+    /// stopped; `edit` gets the look, a check with `Mode::Check`), else on its branch in the
+    /// mirror (`edit` gets none). `edit` returns the LOG.md line (empty: none); its error
+    /// changes nothing.
+    fn edit_meta(
+        &self,
+        config: &Config,
+        id: &str,
+        mode: Mode,
+        message: &str,
+        edit: impl FnOnce(&mut StewMeta, Option<&Look>, &mut Vec<String>) -> Result<String>,
+    ) -> Result<Vec<String>> {
+        let mut warnings = Vec::new();
+        if !self.is_placed(id) {
+            id::check(id)?;
+            let _busy = self.busy(id)?;
+            let mirror = self.mirror(config)?;
+            let _lock = self.mirror_lock();
+            mirror.ensure()?;
+            mirror.update(id, message, |meta| edit(meta, None, &mut warnings))?;
+            return Ok(warnings);
+        }
+        let (placed, driver) = self.placed(config, id)?;
+        let _busy = self.busy(id)?;
+        let t = target(id, &placed.token);
+        let timeout = (mode == Mode::Check).then_some(CHECK_TIMEOUT);
+        let look = match inspect::look(driver.as_ref(), &t, mode, false, timeout)? {
+            Looked::Look(l) => l,
+            Looked::NotRunning => return Err(fail!("stew {id} did not start")),
+        };
+        warnings.extend(look.warnings.iter().cloned());
+        let mut meta = self.current_meta(config, &look, id, &mut warnings)?;
+        let line = edit(&mut meta, Some(&look), &mut warnings)?;
+        commit(driver.as_ref(), &t, &meta, message, &line)?;
+        Ok(warnings)
+    }
+
+    /// Refuses (as `what`) while stews started from `id` are not done.
+    fn refuse_open_children(
+        &self,
+        config: &Config,
+        id: &str,
+        what: &str,
+        warnings: &mut Vec<String>,
+    ) -> Result<()> {
+        let open: Vec<String> = self
+            .mirror_every(config, warnings)?
+            .into_iter()
+            .filter(|t| t.meta.from.as_deref() == Some(id) && !t.meta.is_done())
+            .map(|t| t.meta.id)
+            .collect();
+        if open.is_empty() {
+            return Ok(());
+        }
+        Err(Error::Refused(format!(
+            "{id} is not {what}: stews started from it are not done yet: {} (each is done first, with `stew done`)",
+            open.join(", ")
+        )))
+    }
+
+    /// `done`: the note, the date and each clone's commit in its stew.yaml. Refused without
+    /// a note, while stews started from it are not done, and while anything in it is not
+    /// pushed. A stew on no site was checked when it left: its commits are its recorded
+    /// branches' heads on their remotes.
+    pub fn done(&self, id: &str, note: &str) -> Result<Reply> {
+        let note = note.trim();
+        if note.is_empty() {
+            return Err(Error::Refused(
+                "`done` needs a note: what came of it, and where to look (--note \"…\")".into(),
+            ));
+        }
+        let config = Config::load(&self.paths)?;
+        let mut warnings = Vec::new();
+        self.refuse_open_children(&config, id, "done", &mut warnings)?;
+        let today = id::today();
+        if self.is_placed(id) {
+            progress(&format!("{id}: checking that everything is pushed"));
+        }
+        let more = self.edit_meta(&config, id, Mode::Check, "stew: done", |meta, look, w| {
+            if let Some(d) = &meta.done {
+                return Err(fail!("{id} is done already ({})", d.date));
+            }
+            let commits = match look {
+                Some(l) => {
+                    if !l.findings.is_empty() {
+                        return Err(Error::Refused(format!(
+                            "not everything in {id} is pushed, so it is not marked done: commit and push it (notes/ too), then `stew done` again:\n  {}",
+                            l.findings.join("\n  ")
+                        )));
+                    }
+                    self.snapshot_repos(&config, meta, l, w);
+                    heads(l)
+                }
+                None => refs::remote_heads(&meta.repos, w),
+            };
+            meta.done = Some(DoneRecord {
+                date: today.clone(),
+                note: note.to_string(),
+                commits,
+            });
+            let first = note.lines().next().unwrap_or_default();
+            Ok(format!("- {today} done: {first}"))
+        })?;
+        warnings.extend(more);
+        Ok(Reply::Done { warnings })
+    }
+
+    /// `open` of a stew on a site: a done one is reopened (in progress again), else it is
+    /// there already.
+    fn reopen_placed(&self, config: &Config, id: &str, site: &str) -> Result<Reply> {
+        let mut warnings = Vec::new();
+        let there = || fail!("stew {id} is already on site {site}");
+        let known = self
+            .mirror_cached(config, None, true, &mut warnings)
+            .into_iter()
+            .find(|t| t.meta.id == id);
+        if known.is_some_and(|t| !t.meta.is_done()) {
+            return Err(there());
+        }
+        let more = self.edit_meta(config, id, Mode::Ls, "stew: reopened", |meta, _, _| {
+            if meta.done.take().is_none() {
+                return Err(there());
+            }
+            Ok(format!("- {} reopened", id::today()))
+        })?;
+        warnings.extend(more);
+        Ok(Reply::Created {
+            id: id.to_string(),
+            agent: None,
+            warnings,
+        })
+    }
+
+    /// Adds `url` to a stew's links.
+    pub fn link(&self, id: &str, url: &str) -> Result<Reply> {
+        let url = url.trim();
+        if url.is_empty() || url.contains(char::is_whitespace) {
+            return Err(fail!("'{url}' is not a link (one URL, no spaces)"));
+        }
+        let config = Config::load(&self.paths)?;
+        let warnings = self.edit_meta(
+            &config,
+            id,
+            Mode::Ls,
+            &format!("stew: link {url}"),
+            |meta, _, _| {
+                if !meta.links.iter().any(|l| l == url) {
+                    meta.links.push(url.to_string());
+                }
+                Ok(String::new())
+            },
+        )?;
+        Ok(Reply::Done { warnings })
+    }
+
+    /// Adds `need` (a tracked stew) to the stews `id` should be done after.
+    pub fn needs(&self, id: &str, need: &str) -> Result<Reply> {
+        id::check(need)?;
+        if need == id {
+            return Err(fail!("a stew can't need itself"));
+        }
+        let config = Config::load(&self.paths)?;
+        let mut warnings = Vec::new();
+        let known = self
+            .mirror_cached(&config, None, true, &mut warnings)
+            .iter()
+            .any(|t| t.meta.id == need);
+        if !known && !self.is_placed(need) {
+            return Err(fail!("no tracked stew {need}"));
+        }
+        let more = self.edit_meta(
+            &config,
+            id,
+            Mode::Ls,
+            &format!("stew: needs {need}"),
+            |meta, _, _| {
+                if !meta.needs.iter().any(|n| n == need) {
+                    meta.needs.push(need.to_string());
+                }
+                Ok(String::new())
+            },
+        )?;
+        warnings.extend(more);
+        Ok(Reply::Done { warnings })
+    }
+
+    /// Every tracked stew as `ls --closed` lists it, each with its group: `done`;
+    /// `waiting` (needs a stew that is not done, or stews started from it are not done,
+    /// even while its agents work); `in_progress` (started); `ready` (not started).
+    pub fn status(&self) -> Result<Reply> {
+        let config = Config::load(&self.paths)?;
+        let mut warnings = Vec::new();
+        let tracked = self.mirror_cached(&config, None, true, &mut warnings);
+        let (placed, creations) = {
+            let f = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            (f.state.stews.clone(), f.state.creations.clone())
+        };
+        let shown: BTreeSet<&str> = tracked.iter().map(|t| t.meta.id.as_str()).collect();
+        let rows: Vec<(&str, Option<&Tracked>)> = tracked
+            .iter()
+            .map(|t| (t.meta.id.as_str(), Some(t)))
+            .chain(
+                placed
+                    .keys()
+                    .filter(|id| !shown.contains(id.as_str()))
+                    .map(|id| (id.as_str(), None)),
+            )
+            .collect();
+        let mut stews = self.listed(&config, &rows, &placed, &mut warnings);
+        let done: BTreeSet<&str> = tracked
+            .iter()
+            .filter(|t| t.meta.is_done())
+            .map(|t| t.meta.id.as_str())
+            .collect();
+        for s in &mut stews {
+            let children = tracked
+                .iter()
+                .filter(|t| t.meta.from.as_deref() == Some(&s.id) && !t.meta.is_done())
+                .map(|t| t.meta.id.clone());
+            s.waiting = s
+                .needs
+                .iter()
+                .filter(|n| !done.contains(n.as_str()))
+                .cloned()
+                .chain(children)
+                .collect();
+            let group = if s.done.is_some() {
+                "done"
+            } else if !s.waiting.is_empty() {
+                "waiting"
+            } else if s.started.is_some() {
+                "in_progress"
+            } else {
+                "ready"
+            };
+            s.group = Some(group.into());
+        }
+        Ok(Reply::Listed {
+            stews,
+            creations: creation_infos(creations),
+            warnings,
+        })
+    }
+
+    /// Records `started` the first time an agent starts in a stew: the mirror as last
+    /// fetched says whether it may be needed, the stew's own stew.yaml decides. A failure is
+    /// a warning.
+    fn mark_started(
+        &self,
+        config: &Config,
+        driver: &dyn Driver,
+        t: &Target,
+        warnings: &mut Vec<String>,
+    ) {
+        let id = &t.id;
+        let recorded = self
+            .mirror_cached(config, None, true, warnings)
+            .iter()
+            .any(|x| x.meta.id == *id && x.meta.started.is_some());
+        if recorded {
+            return;
+        }
+        let res = (|| -> Result<()> {
+            let look = match inspect::look(driver, t, Mode::Ls, true, Some(LS_TIMEOUT))? {
+                Looked::Look(l) => l,
+                Looked::NotRunning => return Err(fail!("it is not running")),
+            };
+            let mut meta = self.current_meta(config, &look, id, warnings)?;
+            if meta.started.is_some() {
+                return Ok(());
+            }
+            let today = id::today();
+            meta.started = Some(today.clone());
+            commit(
+                driver,
+                t,
+                &meta,
+                "stew: started",
+                &format!("- {today} started"),
+            )
+        })();
+        if let Err(e) = res {
+            warnings.push(format!(
+                "{id}'s start is not recorded in its stew.yaml: {e}"
+            ));
+        }
     }
 }
 
@@ -1204,25 +1520,60 @@ impl Hub {
     }
 }
 
-/// A stew as its notes branch has it (the state a word for where it is).
-/// A stew's row from its tracking record: on `site`, or else `removed`/`closed`.
+/// A stew's row from its tracking record: on `site`, or else `removed`/`closed` (done).
 fn listed_row(id: &str, tracked: Option<&Tracked>, site: Option<&str>) -> Listed {
-    let closed = tracked.filter(|t| t.meta.is_closed());
+    let meta = tracked.map(|t| &t.meta);
+    let done = meta.and_then(|m| m.done.clone());
     Listed {
         id: id.to_string(),
-        title: tracked.map(|t| t.meta.title.clone()).unwrap_or_default(),
-        from: tracked.and_then(|t| t.meta.from.clone()),
+        title: meta.map(|m| m.title.clone()).unwrap_or_default(),
+        from: meta.and_then(|m| m.from.clone()),
         site: site.map(String::from),
-        state: match (site, closed) {
+        state: match (site, &done) {
             (Some(_), _) => "unreachable".into(),
             (None, Some(_)) => "closed".into(),
             (None, None) => "removed".into(),
         },
-        closed: closed.and_then(|t| t.meta.closed.clone()),
+        closed: done
+            .as_ref()
+            .filter(|_| site.is_none())
+            .map(|d| d.date.clone()),
+        started: meta.and_then(|m| m.started.clone()),
+        done,
+        needs: meta.map(|m| m.needs.clone()).unwrap_or_default(),
+        links: meta.map(|m| m.links.clone()).unwrap_or_default(),
+        repos: meta.map(|m| m.repos.clone()).unwrap_or_default(),
+        subject: tracked.map(|t| t.subject.clone()).unwrap_or_default(),
+        group: None,
+        waiting: vec![],
         updated: tracked.map_or(0, |t| t.updated),
         readme: tracked.map(|t| t.readme.clone()).unwrap_or_default(),
         agents: vec![],
     }
+}
+
+fn creation_infos(creations: BTreeMap<String, Creation>) -> Vec<CreationInfo> {
+    creations
+        .into_iter()
+        .map(|(id, c)| CreationInfo {
+            id,
+            state: match c.state {
+                Progress::Running => "running".into(),
+                Progress::Failed => "failed".into(),
+            },
+            started: c.started,
+            error: c.error,
+        })
+        .collect()
+}
+
+/// Each clone's checked-out commit, by its dir.
+fn heads(look: &Look) -> BTreeMap<String, String> {
+    look.repos
+        .iter()
+        .filter(|f| !f.head.is_empty())
+        .map(|f| (f.dir.clone(), f.head.clone()))
+        .collect()
 }
 
 fn placed_driver_word(config: &Config, site: &str) -> String {
