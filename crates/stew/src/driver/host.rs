@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::{Driver, ExecOpts, Launch, Output, Port, Status, hc_session, run};
-use crate::config::DriverKind;
 use crate::error::{Result, fail};
 use crate::id;
 
@@ -48,10 +47,6 @@ impl Host {
 }
 
 impl Driver for Host {
-    fn kind(&self) -> DriverKind {
-        DriverKind::Host
-    }
-
     fn create(&self, id: &str) -> Result<String> {
         let root = self.root_dir(id)?;
         fs::create_dir_all(&self.dir).map_err(|e| fail!("{}: {e}", self.dir.display()))?;

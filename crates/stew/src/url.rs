@@ -52,14 +52,6 @@ fn trim_path(p: &str) -> &str {
     p.strip_suffix(".git").unwrap_or(p).trim_end_matches('/')
 }
 
-/// Whether two remotes are the same repo (git hosts compare paths case-insensitively).
-pub fn same_repo(a: &str, b: &str) -> bool {
-    match (normalize(a), normalize(b)) {
-        (Ok(a), Ok(b)) => a.eq_ignore_ascii_case(&b),
-        _ => false,
-    }
-}
-
 /// The last path component of a remote, without `.git`: the default clone dir.
 pub fn repo_name(url: &str) -> &str {
     let p = trim_path(url);
@@ -128,18 +120,6 @@ mod tests {
         ] {
             assert!(normalize(u).is_err(), "{u}");
         }
-    }
-
-    #[test]
-    fn same() {
-        assert!(same_repo(
-            "git@github.com:A/Bento.git",
-            "https://github.com/a/bento"
-        ));
-        assert!(!same_repo(
-            "git@github.com:a/bento",
-            "git@github.com:a/forest"
-        ));
     }
 
     #[test]

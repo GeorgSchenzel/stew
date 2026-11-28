@@ -109,7 +109,6 @@ impl Output {
 }
 
 pub trait Driver: Send + Sync {
-    fn kind(&self) -> DriverKind;
     /// Makes the stew's place (bento: a cell, booting the box); returns its root.
     fn create(&self, id: &str) -> Result<String>;
     /// Starts it (bento: boots the box) and makes sure it is there. Warnings.

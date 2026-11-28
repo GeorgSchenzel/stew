@@ -11,7 +11,6 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::{Driver, ExecOpts, Launch, Output, Port, Status, hc_session, run};
-use crate::config::DriverKind;
 use crate::error::{Error, Result, fail};
 use crate::id;
 
@@ -138,10 +137,6 @@ pub fn classify(code: i32, no_start: bool, up: impl Fn() -> bool) -> Status {
 }
 
 impl Driver for Bento {
-    fn kind(&self) -> DriverKind {
-        DriverKind::Bento
-    }
-
     fn create(&self, id: &str) -> Result<String> {
         let root = self.root(id)?;
         let mut args = vec![

@@ -38,16 +38,6 @@ impl Paths {
         })
     }
 
-    /// The default layout under `home`, ignoring the environment.
-    pub fn under(home: &Path) -> Self {
-        Paths {
-            home: home.to_path_buf(),
-            config: home.join(".config/stew"),
-            state: home.join(".local/state/stew"),
-            data: home.join(".local/share/stew"),
-        }
-    }
-
     /// The hub's one socket: `~/.local/state/stew/stew.sock` (a path without the uid in it,
     /// so bento's config can name it as `~/…` for the box channel).
     pub fn socket(&self) -> PathBuf {
