@@ -11,7 +11,7 @@ use crate::driver::{self, Driver, ExecOpts};
 use crate::error::{Error, Result, fail};
 use crate::id;
 use crate::inspect::{self, CLONE, LOCK, sh};
-use crate::notes::{self, lock_yaml, parse_lock, parse_meta};
+use crate::notes::{self, lock_yaml, parse_lock};
 use crate::proto::{LockEntry, Reply};
 use crate::refs::ls_remotes;
 use crate::runtime::{self, Hc};
@@ -289,13 +289,7 @@ impl Hub {
             .into_iter()
             .find(|b| b.id == id)
             .ok_or_else(|| fail!("no stew {id} (no branch stew/{id})"))?;
-        let [meta, lock, _] = &branch.files;
-        if parse_meta(meta.as_deref().unwrap_or(""))?.is_none() {
-            return Err(fail!(
-                "stew/{id} is not a stew of this model: its stew.yaml has no `state:`"
-            ));
-        }
-        let lock = parse_lock(lock.as_deref().unwrap_or(""))?;
+        let lock = branch.lock()?;
         let clones = clones_from(id, &lock, &mut warnings)?;
         let notes_remote = normalize(config.artifacts(&self.paths)?)?;
         let (site, driver) = self.driver(config, site)?;
@@ -523,13 +517,7 @@ impl Hub {
                 .into_iter()
                 .find(|b| b.id == id)
                 .ok_or_else(|| fail!("no stew {id} (no branch stew/{id})"))?;
-            let [meta, lock, _] = &branch.files;
-            if parse_meta(meta.as_deref().unwrap_or(""))?.is_none() {
-                return Err(fail!(
-                    "stew/{id} is not a stew of this model: its stew.yaml has no `state:`"
-                ));
-            }
-            let mut lock = parse_lock(lock.as_deref().unwrap_or(""))?;
+            let mut lock = branch.lock()?;
             let before = lock.len();
             lock.retain(|e| e.name != name);
             if lock.len() == before {
@@ -611,11 +599,10 @@ impl Hub {
     pub fn used_repos(&self, config: &Config, warnings: &mut Vec<String>) -> Result<Vec<String>> {
         let mut out: Vec<String> = Vec::new();
         for b in self.branches(config, FETCH_TTL, warnings)? {
-            let [meta, lock, _] = &b.files;
-            if !parse_meta(meta.as_deref().unwrap_or("")).is_ok_and(|m| m.is_some()) {
+            if !b.meta().is_ok_and(|m| m.is_some()) {
                 continue;
             }
-            let Ok(lock) = parse_lock(lock.as_deref().unwrap_or("")) else {
+            let Ok(lock) = parse_lock(b.files[1].as_deref().unwrap_or("")) else {
                 warnings.push(format!("stew/{}: its stew.lock is not readable", b.id));
                 continue;
             };

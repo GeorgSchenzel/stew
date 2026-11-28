@@ -11,7 +11,7 @@ use crate::config::{Config, DriverKind};
 use crate::daemon::{FETCH_TTL, Hub};
 use crate::driver;
 use crate::error::{Result, fail};
-use crate::notes::{last_line, parse_lock, parse_meta};
+use crate::notes::{last_line, parse_lock};
 use crate::proto::{Reply, Repo, Stew};
 use crate::runtime::Hc;
 use crate::url::{owner_name, repo_name};
@@ -38,16 +38,15 @@ impl Hub {
         };
         let mut stews = Vec::new();
         for b in self.branches(config, FETCH_TTL, &mut warnings)? {
-            let [meta, lock, log] = b.files;
-            let meta = match parse_meta(meta.as_deref().unwrap_or("")) {
+            let meta = match b.meta() {
                 Ok(Some(m)) => m,
-                // not a stew of this model
                 Ok(None) => continue,
                 Err(e) => {
                     warnings.push(format!("stew/{}: {e}", b.id));
                     continue;
                 }
             };
+            let [_, lock, log] = b.files;
             let repos = parse_lock(lock.as_deref().unwrap_or("")).unwrap_or_else(|e| {
                 warnings.push(format!("stew/{}: {e}", b.id));
                 vec![]

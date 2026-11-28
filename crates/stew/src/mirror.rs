@@ -11,6 +11,8 @@ use std::path::PathBuf;
 use crate::error::{Result, fail};
 use crate::git::{git, git_ok, git_transfer, git_with};
 use crate::id;
+use crate::notes::{Meta, parse_lock, parse_meta};
+use crate::proto::LockEntry;
 
 /// How many ids to try before giving up.
 const CLAIM_ATTEMPTS: usize = 8;
@@ -34,6 +36,25 @@ pub struct Branch {
     pub updated: i64,
     /// `FILES`, each `None` when missing.
     pub files: [Option<String>; 3],
+}
+
+impl Branch {
+    /// Its `stew.yaml`; none when the branch is not a stew of this model (its `stew.yaml` has
+    /// no `state:`: an old stew, ignored everywhere, never migrated).
+    pub fn meta(&self) -> Result<Option<Meta>> {
+        parse_meta(self.files[0].as_deref().unwrap_or(""))
+    }
+
+    /// Its lock, for a command on this stew: an error when it is not a stew of this model.
+    pub fn lock(&self) -> Result<Vec<LockEntry>> {
+        if self.meta()?.is_none() {
+            return Err(fail!(
+                "stew/{} is not a stew of this model: its stew.yaml has no `state:`",
+                self.id
+            ));
+        }
+        parse_lock(self.files[1].as_deref().unwrap_or(""))
+    }
 }
 
 pub fn branch(id: &str) -> String {
