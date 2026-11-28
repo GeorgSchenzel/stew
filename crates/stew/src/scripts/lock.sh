@@ -66,7 +66,11 @@ if [ "${1:-}" = commit ]; then
 	exit 0
 fi
 
-# as the hook: a lock that can't be written doesn't stop the commit
+# as the hook. A commit of some paths only (`git commit <paths>`) is made from a temporary
+# index the repo's own never learns from: its lock waits for the next whole commit (or
+# `down`), else the index would say stew.lock is deleted
+case ${GIT_INDEX_FILE:-} in */next-index-*) exit 0 ;; esac
+# a lock that can't be written doesn't stop the commit
 if write; then
 	git add -- stew.lock
 else

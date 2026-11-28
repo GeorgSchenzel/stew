@@ -149,6 +149,17 @@ fn the_lock_hook() {
     );
     assert_eq!(w.sh(&notes, "git status --porcelain"), "");
 
+    // a commit of some paths only leaves the lock to the next whole commit, and the index
+    // as it was
+    w.sh(&root, "cd a && echo y > y && git add y && git commit -qm y");
+    w.sh(
+        &notes,
+        "echo more >> PLAN.md && git commit -qm part -- PLAN.md",
+    );
+    assert!(lock().contains(&a_head), "{}", lock());
+    assert_eq!(w.sh(&notes, "git status --porcelain"), "");
+    let a_head = head(&w, &root.join("a"));
+
     // detached, and a clone made by hand
     w.sh(&root, "git -C a switch -q --detach");
     w.git(&root, &["clone", "-q", b.to_str().unwrap(), "b"]);

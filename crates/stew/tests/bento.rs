@@ -1,0 +1,114 @@
+//! A bento site against a stand-in bento whose cells are dirs: `new` makes a cell and
+//! clones in it, status asks the site once, `down` checks as in a box (no local path
+//! survives) and removes the cell, the export runs outside every cell.
+
+mod common;
+
+use std::fs;
+
+use common::{World, script};
+
+/// `bento` as stew's driver uses it, cells as dirs in `<its dir>/workspace`: `cell create`,
+/// `rm`, `ls` (every dir up), `ports` (none), `start`, and `exec` (in the cell's dir, or the
+/// workspace; `-w` mapped), each call logged.
+const BENTO: &str = r#"#!/bin/sh
+d=$(cd "$(dirname "$0")" && pwd)
+printf '%s\n' "$*" >>"$d/log"
+ws=$d/workspace
+mkdir -p "$ws"
+case $1 in
+cell)
+	case $2 in
+	create) mkdir "$ws/$4" || exit 123 ;;
+	rm) rm -rf "${ws:?}/$4" ;;
+	ls)
+		printf '['
+		sep=''
+		for c in "$ws"/*/; do
+			[ -d "$c" ] || continue
+			n=$(basename "$c")
+			printf '%s{"name": "%s", "dir": "/workspace/%s", "state": "up"}' "$sep" "$n" "$n"
+			sep=,
+		done
+		printf ']\n'
+		;;
+	ports) echo '[]' ;;
+	esac
+	;;
+start) echo '{}' ;;
+exec)
+	shift 2
+	dir=$ws
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--cell)
+			dir=$ws/$2
+			export HC_SESSION=stew-$2
+			shift 2
+			;;
+		-w)
+			dir=$ws${2#/workspace}
+			shift 2
+			;;
+		--) shift && break ;;
+		*) shift ;;
+		esac
+	done
+	cd "$dir" && exec "$@"
+	;;
+*) exit 125 ;;
+esac
+"#;
+
+#[test]
+fn a_box_site() {
+    let mut w = World::new("  b: {driver: bento, box: dev}\n");
+    let bin = w.env.base.join("bin");
+    script(&bin.join("bento"), BENTO);
+    w.path.push(bin.clone());
+    w.start();
+    let calls = || {
+        let text = fs::read_to_string(bin.join("log")).unwrap_or_default();
+        let _ = fs::remove_file(bin.join("log"));
+        text
+    };
+    let a = w.env.remote("a", &["main"], "main");
+
+    let id = w.new_stew(&[a.to_str().unwrap(), "--site", "b"]);
+    let cell = bin.join("workspace").join(&id);
+    assert!(cell.join("a/README").is_file() && cell.join("notes/stew.yaml").is_file());
+    let c = calls();
+    assert!(
+        c.starts_with(&format!(
+            "cell create dev {id} -e HC_SESSION=stew-{id} -e XDG_RUNTIME_DIR=/var/run/hc --json\nexec dev --cell {id} -- sh -c "
+        )),
+        "{c}"
+    );
+    assert_eq!(w.placed()[&id]["site"], "b");
+
+    // status: one `cell ls` for the site
+    let v: serde_json::Value = serde_json::from_str(&w.ok(&["status", "--json"]).stdout).unwrap();
+    assert_eq!(v["stews"][0]["live"], "up");
+    assert_eq!(calls().matches("cell ls").count(), 1);
+
+    // in a box no local path survives: these remotes don't count, so `down` refuses
+    let r = w.stew(&["down", &id]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(
+        r.stderr.contains("no remote to check against"),
+        "{}",
+        r.stderr
+    );
+    assert!(cell.exists());
+    calls();
+    let r = w.ok(&["down", "--force", &id]);
+    assert!(!cell.exists(), "{}", r.stderr);
+    let c = calls();
+    assert!(c.contains("exec dev -w /workspace -- sh -c "), "{c}");
+    assert!(c.ends_with(&format!("cell rm dev {id} --force\n")), "{c}");
+    assert!(w.placed().get(&id).is_none());
+
+    // the hourly export never boots a box
+    w.ok(&["export"]);
+    assert!(calls().contains("exec dev --no-start -w /workspace -- sh -c "));
+}
