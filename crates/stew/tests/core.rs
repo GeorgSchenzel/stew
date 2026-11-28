@@ -519,3 +519,28 @@ fn the_last_lock_is_pushed_or_down_refuses() {
     w.ok(&["down", &id]);
     assert!(w.file(&id, "stew.lock").unwrap().contains("branch: 'y'"));
 }
+
+/// The hook can leave stew.lock staged (a commit that then does not happen); `down` counts
+/// it as its own and commits it.
+#[test]
+fn a_lock_left_staged_is_no_finding() {
+    let w = World::new("");
+    let a = w.env.remote("a", &["main"], "main");
+    let id = w.new_stew(&[a.to_str().unwrap()]);
+    let root = w.root(&id);
+    w.sh(
+        &root,
+        "git -C a switch -qc y && git -C a push -q -u origin y",
+    );
+    // an empty message aborts the commit after the hook ran
+    w.sh(
+        &root,
+        "git -C notes commit -q --allow-empty -m '' 2>/dev/null; true",
+    );
+    assert!(
+        w.sh(&root.join("notes"), "git status --porcelain")
+            .contains("stew.lock")
+    );
+    w.ok(&["down", &id]);
+    assert!(w.file(&id, "stew.lock").unwrap().contains("branch: 'y'"));
+}

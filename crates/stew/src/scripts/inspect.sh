@@ -121,6 +121,13 @@ check_refs() {
 	i=0
 	for rem in $(G remote); do
 		i=$((i + 1))
+		# what is fetched: everything, but of notes/ only its own stew's branch (the notes
+		# remote has every stew's)
+		if [ -n "$only" ]; then
+			set -- "+refs/heads/$only:$NS/$i/heads/$only"
+		else
+			set -- "+refs/heads/*:$NS/$i/heads/*" "+refs/tags/*:$NS/$i/tags/*"
+		fi
 		url=$(G ls-remote --get-url "$rem" 2>/dev/null) || url=""
 		if ! survives "$url" "$base"; then
 			printf 'W %s: remote %s (%s) is removed with the stew; it does not count\n' "$label" "$rem" "$url"
@@ -130,7 +137,7 @@ check_refs() {
 			-c "remote.$rem.pruneTags=false" -c gc.auto=0 -c maintenance.auto=false \
 			-c fetch.writeCommitGraph=false -c submodule.recurse=false \
 			fetch -q --no-tags --no-write-fetch-head --refmap= --no-recurse-submodules "$rem" \
-			"+refs/heads/*:$NS/$i/heads/*" "+refs/tags/*:$NS/$i/tags/*" 2>&1); then
+			"$@" 2>&1); then
 			printf 'W %s: cannot fetch %s: %s\n' "$label" "$rem" "${out%%"$nl"*}"
 			continue
 		fi
@@ -206,6 +213,12 @@ check_tree() {
 		findings "$where: git status failed" "$st"
 		return 0
 	}
+	if [ "$where" = notes ]; then
+		# stew.lock is stew's own: `down` commits it (the hook can leave it staged)
+		st=$(printf '%s\n' "$st" | while IFS= read -r l; do
+			case $l in ??" stew.lock") ;; *) printf '%s\n' "$l" ;; esac
+		done)
+	fi
 	[ -n "$st" ] && findings "$where: uncommitted changes or untracked files" "$st"
 	files=$(g -C "$w" ls-files -v 2>&1) || {
 		findings "$where: git ls-files failed" "$files"
@@ -230,6 +243,7 @@ EOF
 check_module() (
 	d=$1
 	label=$2
+	only=""
 	base=$d
 	G() { g --git-dir="$d" -c core.bare=true "$@"; }
 	detached=""
@@ -251,6 +265,12 @@ check_repo() (
 	}
 	base=$top
 	G() { g -C "$top" "$@"; }
+	# notes/: only its own branch is fetched from the notes remote
+	only=""
+	if [ "$label" = notes ]; then
+		only=$(G symbolic-ref -q --short HEAD) || only=""
+		case $only in stew/*) ;; *) only="" ;; esac
+	fi
 	if G rev-parse -q --verify refs/stash >/dev/null; then
 		printf 'F %s: has a stash\n' "$label"
 	fi
