@@ -2,7 +2,8 @@
 # stew.lock: stew's pre-commit hook in a stew's notes/ clone (installed in its own git dir
 # and config when the stew is placed; agents use plain git), and stew's last lock at `down`:
 #   (as the hook, in notes/)          writes stew.lock and adds it to the commit
-#   sh -c "$script" stew commit       in the stew's root: the same, committed and pushed
+#   sh -c "$script" stew commit <id>  in the stew's root: the same, committed and pushed,
+#                                     and the branch checked to be all on its remote
 # stew.lock is a YAML list, one entry per clone beside notes/: its name (the dir), remote
 # (origin, else its only one), branch (none when detached) and HEAD commit (none before the
 # first one), as they are, uncommitted work or not; every value in single quotes.
@@ -45,24 +46,41 @@ write() {
 }
 
 if [ "${1:-}" = commit ]; then
-	set -e
+	# every step must work, or the script fails (and `down` with it); a rebase that
+	# can't be done is aborted, never left in progress
+	id=$2
 	unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE GIT_CEILING_DIRECTORIES
 	export GIT_TERMINAL_PROMPT=0
 	g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
-	cd notes
-	write
-	g add -- stew.lock
-	if ! g diff --cached --quiet -- stew.lock; then
-		# only the half of the identity git lacks
-		if ! g config user.name >/dev/null; then
-			export GIT_AUTHOR_NAME=stew GIT_COMMITTER_NAME=stew
-		fi
-		if ! g config user.email >/dev/null; then
-			export GIT_AUTHOR_EMAIL=stew@localhost GIT_COMMITTER_EMAIL=stew@localhost
-		fi
-		g commit -q -m "stew: lock" -- stew.lock
+	fail() {
+		printf 'stew: %s\n' "$*" >&2
+		exit 1
+	}
+	cd notes || fail "no notes/"
+	br=$(g symbolic-ref -q --short HEAD) || br=""
+	[ "$br" = "stew/$id" ] || fail "notes/ is on ${br:-a detached HEAD}, not stew/$id: switch it back first"
+	# only the half of the identity git lacks
+	if ! g config user.name >/dev/null; then
+		export GIT_AUTHOR_NAME=stew GIT_COMMITTER_NAME=stew
 	fi
-	g push -q 2>/dev/null || { g pull -q --rebase && g push -q; }
+	if ! g config user.email >/dev/null; then
+		export GIT_AUTHOR_EMAIL=stew@localhost GIT_COMMITTER_EMAIL=stew@localhost
+	fi
+	write || fail "cannot write stew.lock"
+	g add -- stew.lock || fail "cannot add stew.lock"
+	if ! g diff --cached --quiet -- stew.lock; then
+		g commit -q -m "stew: lock" -- stew.lock || fail "cannot commit stew.lock"
+	fi
+	if ! g push -q origin "HEAD:refs/heads/stew/$id" 2>/dev/null; then
+		if ! g pull -q --rebase origin "stew/$id"; then
+			g rebase --abort 2>/dev/null
+			fail "notes/ does not rebase onto what its remote has now: nothing pushed"
+		fi
+		g push -q origin "HEAD:refs/heads/stew/$id" || fail "cannot push notes/"
+	fi
+	# and the remote has every commit of the branch now
+	g fetch -q origin "refs/heads/stew/$id" || fail "cannot fetch stew/$id back"
+	g merge-base --is-ancestor HEAD FETCH_HEAD || fail "notes/ is not all on its remote"
 	exit 0
 fi
 

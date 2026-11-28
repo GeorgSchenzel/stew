@@ -416,3 +416,106 @@ fn other_protocol_versions_are_refused() {
         r => panic!("{r:?}"),
     }
 }
+
+/// `down`'s last lock: committed, pushed and checked to be on the remote, or it fails and
+/// `down` refuses: an unreachable remote, a remote whose lock changed meanwhile (the rebase
+/// is aborted, never left), notes/ off its branch, a push the remote rejects.
+#[test]
+fn the_last_lock_is_pushed_or_down_refuses() {
+    let w = World::new("");
+    let a = w.env.remote("a", &["main"], "main");
+    let id = w.new_stew(&[a.to_str().unwrap()]);
+    let root = w.root(&id);
+    let notes = root.join("notes");
+    let lock = || {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", stew::inspect::LOCK, "stew", "commit", &id])
+            .current_dir(&root);
+        w.env.envs(&mut cmd);
+        let out = cmd.output().unwrap();
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let no_rebase = || {
+        assert!(
+            !notes.join(".git/rebase-merge").exists() && !notes.join(".git/rebase-apply").exists()
+        );
+    };
+
+    // unreachable: the lock commit is made, never pushed: a failure
+    w.sh(&root, "git -C a switch -qc x");
+    let url = w.git(&notes, &["remote", "get-url", "origin"]);
+    let nowhere = w.env.base.join("nowhere.git");
+    w.git(
+        &notes,
+        &["remote", "set-url", "origin", nowhere.to_str().unwrap()],
+    );
+    let (code, err) = lock();
+    assert_ne!(code, 0, "{err}");
+    no_rebase();
+    w.git(&notes, &["remote", "set-url", "origin", &url]);
+
+    // the remote's stew.lock changed meanwhile: the rebase stops, is aborted, a failure
+    let other = w.env.base.join("other");
+    w.git(
+        &w.env.base,
+        &[
+            "clone",
+            "-q",
+            "-b",
+            &format!("stew/{id}"),
+            &url,
+            other.to_str().unwrap(),
+        ],
+    );
+    w.sh(
+        &other,
+        "echo theirs > stew.lock && git commit -qam theirs && git push -q",
+    );
+    let (code, err) = lock();
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("does not rebase"), "{err}");
+    no_rebase();
+    assert_eq!(w.sh(&notes, "git status --porcelain"), "");
+
+    // off its branch
+    w.sh(
+        &notes,
+        &format!("git fetch -q origin stew/{id} && git reset -q --hard FETCH_HEAD && git switch -q --detach"),
+    );
+    let (code, err) = lock();
+    assert_ne!(code, 0);
+    assert!(
+        err.contains(&format!("a detached HEAD, not stew/{id}")),
+        "{err}"
+    );
+    w.sh(
+        &notes,
+        &format!("git switch -q stew/{id} && git reset -q --hard origin/stew/{id}"),
+    );
+
+    // through `down`: a push the remote rejects is a refusal, the stew stays placed
+    w.sh(&root, "git -C a push -q -u origin x");
+    w.sh(&root, "cd notes && git pull -q --rebase && git push -q");
+    let hook = w.notes.join("hooks/pre-receive");
+    common::script(&hook, "#!/bin/sh\necho no >&2\nexit 1\n");
+    w.sh(
+        &root,
+        "git -C a switch -qc y && git -C a push -q -u origin y",
+    );
+    let r = w.stew(&["down", &id]);
+    assert_ne!(r.code, 0);
+    assert!(
+        r.stderr.contains("writing its last lock failed"),
+        "{}",
+        r.stderr
+    );
+    assert!(root.exists() && w.placed().get(&id).is_some());
+    fs::remove_file(&hook).unwrap();
+    // its lock commit is in notes/, not pushed: the next `down` checks it like any other
+    w.sh(&root, "git -C notes push -q");
+    w.ok(&["down", &id]);
+    assert!(w.file(&id, "stew.lock").unwrap().contains("branch: 'y'"));
+}

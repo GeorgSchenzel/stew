@@ -407,7 +407,7 @@ impl Hub {
         // the last lock: what is checked out now, all of it on its remotes
         progress(&format!("{id}: committing and pushing its lock"));
         let res = driver
-            .exec(id, &sh(LOCK, &["commit"]), None, None, false, None)
+            .exec(id, &sh(LOCK, &["commit", id]), None, None, false, None)
             .and_then(|out| {
                 out.ok()
                     .then_some(())
