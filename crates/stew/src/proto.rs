@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 pub const SKILL: &str = include_str!("../../../skills/stew/SKILL.md");
 
 /// Bumped when a request or reply changes incompatibly.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 /// The longest request line the daemon reads (a brief travels inside one).
 pub const MAX_REQUEST: u64 = 4 << 20;
@@ -272,16 +272,10 @@ pub struct AgentInfo {
     pub status: String,
 }
 
-/// A port of a stew and its URL (bento's proxy).
+/// A TCP port something listens on in a stew right now, and its URL (bento's proxy).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Port {
-    /// Its name in a repo's `bento.yaml` (`ports: {web: 8080}`); none for a bare port.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub alias: Option<String>,
     pub port: u16,
-    /// The clone whose `bento.yaml` declares it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub repo: Option<String>,
     pub url: String,
 }
 

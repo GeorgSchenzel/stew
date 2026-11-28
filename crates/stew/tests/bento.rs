@@ -36,7 +36,7 @@ cell)
 	stop) ;;
 	esac
 	;;
-start) echo '{}' ;;
+start) ;;
 exec)
 	shift 2
 	dir=$ws
@@ -81,7 +81,7 @@ fn a_box_site() {
     let c = calls();
     assert!(
         c.starts_with(&format!(
-            "cell create dev {id} -e HC_SESSION=stew-{id} -e XDG_RUNTIME_DIR=/var/run/hc --json\nexec dev --cell {id} -- sh -c "
+            "cell create dev {id} -e HC_SESSION=stew-{id} -e XDG_RUNTIME_DIR=/var/run/hc\nexec dev --cell {id} -- sh -c "
         )),
         "{c}"
     );

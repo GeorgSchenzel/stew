@@ -61,5 +61,5 @@ with `hc label <t> …`); unlabelled terminals stay hidden, leave background wor
 
 Ports: a server in this stew listening on `127.0.0.1` (or on all addresses) is reachable
 at `http://<port>.<id>.stew:<proxy port>/`, the same URL from the host and from inside the
-box; name a port in a repo's `bento.yaml` (`ports: {web: 8080}`) to use
-`http://web.<id>.stew:<proxy port>/`. Nothing to restart.
+box; `stew status <id>` lists the ports something listens on now, with their URLs.
+Nothing to restart.

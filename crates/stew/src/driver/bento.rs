@@ -149,7 +149,6 @@ impl Driver for Bento {
             args.push("-e".into());
             args.push(format!("{k}={v}"));
         }
-        args.push("--json".into());
         let (code, _, err) = self.bento(&args, None)?;
         match code {
             0 => Ok(true),
@@ -166,7 +165,7 @@ impl Driver for Bento {
     /// Boots the box (a running one stays as it is), then makes sure the cell is there.
     fn start(&self, id: &str) -> Result<Vec<String>> {
         id::check(id)?;
-        let (code, _, err) = self.bento(&["start", &self.box_name, "--json"], None)?;
+        let (code, _, err) = self.bento(&["start", &self.box_name], None)?;
         match code {
             0 => {}
             NO_SUCH => return Err(self.no_box()),
@@ -413,21 +412,17 @@ mod tests {
         assert!(parse_cells("bento: oops").is_err());
 
         let ports = r#"[
-          {"alias": "web", "port": 8080, "repo": "app", "url": "http://web.a-b.stew:7080/"},
-          {"alias": null, "port": 5173, "repo": "app", "url": "http://5173.a-b.stew:7080/"}]"#;
+          {"port": 8080, "url": "http://8080.a-b.stew:7080/"},
+          {"port": 5173, "url": "http://5173.a-b.stew:7080/"}]"#;
         assert_eq!(
             parse_ports(ports).unwrap(),
             [
                 Port {
-                    alias: Some("web".into()),
                     port: 8080,
-                    repo: Some("app".into()),
-                    url: "http://web.a-b.stew:7080/".into()
+                    url: "http://8080.a-b.stew:7080/".into()
                 },
                 Port {
-                    alias: None,
                     port: 5173,
-                    repo: Some("app".into()),
                     url: "http://5173.a-b.stew:7080/".into()
                 }
             ]
@@ -530,7 +525,7 @@ exit "$(cat "$d/$k.code" 2>/dev/null || echo 0)"
         assert_eq!(
             f.calls(),
             [format!(
-                "cell create dev {ID} -e HC_SESSION=stew-{ID} -e XDG_RUNTIME_DIR=/var/run/hc --json"
+                "cell create dev {ID} -e HC_SESSION=stew-{ID} -e XDG_RUNTIME_DIR=/var/run/hc"
             )]
         );
         f.answer("cell-create", 123, "", "bento: cell exists\n");
@@ -556,9 +551,9 @@ exit "$(cat "$d/$k.code" 2>/dev/null || echo 0)"
         // start: the box, then the cell must be there
         f.calls();
         f.answer("cell-ls", 0, &ls_with("up"), "");
-        f.answer("start", 0, "{}", "bento: warning: something\n");
+        f.answer("start", 0, "", "bento: warning: something\n");
         assert_eq!(b.start(ID).unwrap(), ["bento: something"]);
-        assert_eq!(f.calls(), ["start dev --json", "cell ls dev --json"]);
+        assert_eq!(f.calls(), ["start dev", "cell ls dev --json"]);
         f.answer("cell-ls", 0, "[]", "");
         let e = b.start(ID).unwrap_err().to_string();
         assert!(e.contains("no cell in box dev"), "{e}");
@@ -635,7 +630,7 @@ exit "$(cat "$d/$k.code" 2>/dev/null || echo 0)"
         f.answer(
             "cell-ports",
             0,
-            r#"[{"alias": "web", "port": 8080, "repo": "app", "url": "http://web.brisk-otter.stew:7080/"}]"#,
+            r#"[{"port": 8080, "url": "http://8080.brisk-otter.stew:7080/"}]"#,
             "",
         );
         assert_eq!(b.ports(ID).unwrap()[0].port, 8080);

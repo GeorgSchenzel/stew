@@ -132,7 +132,8 @@ pub trait Driver: Send + Sync {
         crate::id::check(id)?;
         Ok(format!("{}/{id}", self.base()))
     }
-    /// Its ports and their URLs, never starting it (host: none).
+    /// The TCP ports something listens on in it now, with their URLs, never starting it
+    /// (host: none).
     fn ports(&self, id: &str) -> Result<Vec<Port>>;
     /// Whether the site is a sandbox (a box): no local path survives a stew there, and every
     /// session in its HOME is the site's to export.
