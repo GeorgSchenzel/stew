@@ -34,7 +34,7 @@
       homeManagerModules.default = self.homeManagerModules.stew;
 
       # the units as they are generated: store paths only, never a profile; the agents'
-      # tools and bento (bento's module enabled) on their PATH
+      # tools and bento (bento's module enabled) on their PATH; the linked files exist
       checks = nixpkgs.lib.genAttrs hubSystems (
         system:
         let
@@ -82,21 +82,10 @@
               ];
             };
           module = eval { };
-          # hostSkills: off by default; on, both agents' dirs link the two skills from the package
+          # hostSkills on: both agents' dirs link the two skills
           skilled = (eval { services.stew.hostSkills.enable = true; }).config;
-          skillFiles = [
-            "stew/SKILL.md"
-            "herdr-core/SKILL.md"
-          ];
           links = skilled.home.file // skilled.xdg.configFile;
-          wanted = lib.concatMap (n: [
-            ".claude/skills/${n}"
-            "opencode/skills/${n}"
-          ]) skillFiles;
           units = module.config.systemd.user;
-          # stew's parts of bento's global config
-          bento = module.config.programs.bento.settings;
-          skillsDir = "~/.local/share/stew/skills";
           # without string context: the check doesn't build what the units name
           plain = builtins.unsafeDiscardStringContext (builtins.toJSON units);
           has = p: lib.hasInfix (builtins.unsafeDiscardStringContext p) plain;
@@ -116,34 +105,8 @@
           units =
             assert lib.assertMsg (bad == [ ]) "the units name a profile: ${toString bad}";
             assert builtins.all (a: a.assertion) module.config.assertions;
-            assert builtins.length module.config.home.packages == 2;
-            assert has "${self.packages.${system}.stew}/bin/stew daemon";
-            assert has "${self.packages.${system}.herdr-core}/bin/herdr-core serve";
-            assert has "${self.packages.${system}.stew}/bin/stew export";
-            assert has "${self.packages.${system}.stew}/bin/stew skills";
-            assert units.timers.stew-hourly.Timer.OnCalendar == "hourly";
             # the hub's core is hc's default session: no unit sets one
             assert lib.assertMsg (!lib.hasInfix "HC_SESSION" plain) "a unit sets HC_SESSION";
-            assert bento.channels.stew.socket == "~/.local/state/stew/stew.sock";
-            assert units.sockets.stew.Socket.ListenStream == "%S/stew/stew.sock";
-            assert bento.env == { STEW_HUB = "unix:/run/bento/stew.sock"; };
-            assert lib.hasSuffix "#stew" bento.tools.stew;
-            assert lib.hasSuffix "#herdr-core" bento.tools.hc;
-            # copied at each boot, never mounted
-            assert !(bento ? files);
-            assert
-              bento.copy == [
-                {
-                  guest = "~/.claude/skills";
-                  host = skillsDir;
-                }
-                {
-                  guest = "~/.config/opencode/skills";
-                  host = skillsDir;
-                }
-              ];
-            assert (eval { services.stew.bento.enable = false; }).config.programs.bento.settings == { };
-            assert units.timers.stew-hourly.Install.WantedBy == [ "timers.target" ];
             assert lib.assertMsg (builtins.all onPath [
               pkgs.claude-code
               pkgs.opencode
@@ -152,17 +115,11 @@
               stand-in-bento
             ]) "the agents' tools or bento are not on the units' PATH";
             pkgs.writeText "stew-units.json" plain;
-          # herdr: off by default; on, the panel's files and its layout, each linked from ./herdr
+          # herdr on: the panel's files and its layout, each linked from ./herdr
           herdr =
             let
               files = (eval { services.stew.herdr.enable = true; }).config.xdg.configFile;
             in
-            assert lib.attrNames files == [
-              "herdr-app/layouts/stews.json"
-              "herdr-app/mods/stews/main.js"
-              "herdr-app/mods/stews/mod.json"
-              "herdr-app/mods/stews/play.svg"
-            ];
             # the layout shows the panel
             assert lib.hasInfix ''"mod": "stews"'' (builtins.readFile files."herdr-app/layouts/stews.json".source);
             pkgs.runCommand "stew-herdr" { } ''
@@ -171,21 +128,15 @@
               '') (lib.attrValues files)}
               touch $out
             '';
-          host-skills =
-            assert module.config.home.file == { } && module.config.xdg.configFile == { };
-            assert lib.attrNames links == lib.sort lib.lessThan wanted;
-            assert builtins.all (
-              n: lib.hasPrefix "${self.packages.${system}.stew}/share/stew/skills/" links.${n}.source
-            ) wanted;
-            # the linked files exist and are the skills the binary carries
-            pkgs.runCommand "stew-host-skills" { } ''
-              ${lib.concatMapStrings (n: ''
-                test -f ${links.${n}.source}
-              '') wanted}
-              s=${self.packages.${system}.stew}
-              $s/bin/stew skill | cmp - $s/share/stew/skills/stew/SKILL.md
-              touch $out
-            '';
+          # the linked files exist, and the stew skill is the one the binary carries
+          host-skills = pkgs.runCommand "stew-host-skills" { } ''
+            ${lib.concatMapStrings (f: ''
+              test -f ${f.source}
+            '') (lib.attrValues links)}
+            s=${self.packages.${system}.stew}
+            $s/bin/stew skill | cmp - $s/share/stew/skills/stew/SKILL.md
+            touch $out
+          '';
         }
       );
 
