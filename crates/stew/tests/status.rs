@@ -176,7 +176,15 @@ fn one_cell_ls_per_site() {
     w.start();
     let v = json(&w, &["status", "--json"]);
     assert_eq!(find(&v, "up-one").unwrap()["live"], "up");
-    assert_eq!(find(&v, "gone-two").unwrap()["live"], "not running");
+    // the box runs and lists other cells: this one is missing
+    assert_eq!(find(&v, "gone-two").unwrap()["live"], "missing");
     let calls = fs::read_to_string(&log).unwrap();
     assert_eq!(calls, "cell ls dev --json\n");
+
+    // a stopped box lists no cells: not running
+    script(&w.env.base.join("bin/bento"), "#!/bin/sh\necho '[]'\n");
+    w.start();
+    let v = json(&w, &["status", "--json"]);
+    assert_eq!(find(&v, "up-one").unwrap()["live"], "not running");
+    assert_eq!(find(&v, "gone-two").unwrap()["live"], "not running");
 }

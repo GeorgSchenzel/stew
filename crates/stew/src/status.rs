@@ -114,8 +114,9 @@ impl Hub {
                 s.live = Some(match &words {
                     Ok((_, Ok(w))) => match w.get(&s.id) {
                         Some(w) => w.clone(),
-                        // a stopped box lists no cells
-                        None if matches!(&words, Ok((DriverKind::Bento, _))) => {
+                        // a stopped box lists no cells; one that lists others has none
+                        // of this stew
+                        None if w.is_empty() && matches!(&words, Ok((DriverKind::Bento, _))) => {
                             "not running".into()
                         }
                         None => "missing".into(),
