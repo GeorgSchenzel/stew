@@ -44,7 +44,8 @@ is no finding of the pushed check.
 
 ## Commands
 The same binary on the host and in a stew. In a stew it talks to `STEW_HUB`
-(`unix:<socket>`) and knows its stew from its `notes/` branch.
+(`unix:<socket>`; in a box the hub's socket for boxes, which takes only a short list, see
+The hub) and knows its stew from its `notes/` branch.
 
 | Command | What |
 |---|---|
@@ -59,15 +60,30 @@ The same binary on the host and in a stew. In a stew it talks to `STEW_HUB`
 | `exec <id> [--no-start] [-t] -- cmd…`, `enter <id>`, `attach <id>/<name>` | run in a placed stew; an agent's terminal |
 | `export [--push]` | every site's sessions to the transcripts repo (hourly) |
 | `skills`, `skill` | the skills dir boxes get; the stew skill |
-| `daemon [--socket p]` | the hub |
+| `daemon [--socket p] [--box-socket q]` | the hub (on `q` too for boxes; none given: no box socket) |
 
 A repo is a URL, or a name: the repo's name, or `owner/name` when two used repos share it,
 resolved against the locks on the hub's mirror.
 
 ## The hub
-`stew daemon`, on one socket (`~/.local/state/stew/stew.sock`, or systemd's), for the host
-CLI and the stews alike. Every request carries the client's protocol version; any other is
-refused with a word to rebuild. The hub's state file (`~/.local/state/stew/state.json`)
+`stew daemon`, on two sockets (systemd's, told apart by their names `host` and `box`; in
+the foreground `--socket` and `--box-socket`). The host's (`~/.local/state/stew/stew.sock`)
+is the host CLI's and host stews' (the host driver's `STEW_HUB`: the host is no sandbox)
+and takes everything. The boxes' (`~/.local/state/stew/box.sock`, the bento channel's host
+end, which every process in every cell reaches) takes only: `status`, `repo ls`; `new`
+without `--site` (`--backlog`, or placed on the caller's own site; `--start`, `--agent`,
+`--model` allowed); `up` without `--site` (on the caller's own site); `repo add`; `repo
+drop` without `--force`; `agent` for a stew placed on the caller's own site. Anything else
+(`down`, any `--force`, any `--site`, `export`, `skills`, `exec`, `enter`, `attach`) is
+refused as not available from a box. The caller's own site is the one the stew it names
+(its `notes/` branch, the caller's own word) is placed on, and it must be a sandbox (a
+box); `repo add` and `repo drop` from a box refuse a stew placed on a site that is not. So
+a box can't cause anything on a host site (`src/daemon.rs`: `box_may`, `Hub::box_call`).
+Known limit: bento's channels are global, so all boxes share the one box socket; with a
+second box, a box could name a stew of the other. One box is what exists.
+
+Every request carries the client's protocol version; any other is refused with a word to
+rebuild. The hub's state file (`~/.local/state/stew/state.json`)
 holds placements only; everything else is in git: its mirror of the notes repo
 (`~/.local/share/stew/artifacts.git`, fetched when status asks and it is older than 15 s),
 the transcripts checkout (`~/.local/share/stew/transcripts`).
@@ -126,13 +142,14 @@ warning, never a refusal of `down`.
 
 ## Nix
 `homeManagerModules.default` (`services.stew.enable`): the package, hc, and the units
-(`nix/units.nix`): `stew.socket` (`%S/stew/stew.sock`) and `stew.service`, `stew-hc.service`
+(`nix/units.nix`): `stew.socket` (`%S/stew/stew.sock`, named `host`), `stew-box.socket`
+(`%S/stew/box.sock`, named `box`) and `stew.service` (both sockets), `stew-hc.service`
 (the hub's hc core), `stew-hourly.timer` (`stew export`, then `stew skills`). They name
 store paths only; PATH is stew's own tools plus `agentPackages` (what host stews' agents
 get) and `extraPackages` (bento when `programs.bento` is enabled). claude-code is unfree
 and in the default `agentPackages`. `services.stew.bento.enable` adds stew's parts to
-bento's config: the `stew` channel to the hub's socket (`bento.hubSocket`, default
-`~/.local/state/stew/stew.sock`), the tools `stew` and `hc` from `bento.flake`, the skills
+bento's config: the `stew` channel to the hub's box socket (`bento.hubSocket`, default
+`~/.local/state/stew/box.sock`), the tools `stew` and `hc` from `bento.flake`, the skills
 dir, `STEW_HUB`. `hostSkills.enable` and `herdr.enable` link the skills and the panel.
 
 Development (no cargo on the host): `nix develop --no-pure-eval -c just test`, and

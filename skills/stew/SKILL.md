@@ -47,7 +47,11 @@ Other stews:
   from this one: its `from:` says so); prints its id. The brief becomes its
   `notes/BRIEF.md`; with `--start` an agent begins on it, else it waits for a human.
   `--backlog` only records it, placed nowhere.
-- `stew agent <id> "<task>"`: an agent in another placed stew.
+- `stew agent <id> "<task>"`: an agent in another placed stew (from a box: one placed in
+  this box).
+- From a box, `stew` takes only `status`, `repo ls`/`add`/`drop`, `new`, `up` and `agent`,
+  on this box's site; `down`, `--force`, `--site`, `exec`, `enter`, `attach` and `export`
+  are Georg's, on the host.
 
 Agents in this stew: start sub-agents and background work with hc (`hc run`, `hc wait`,
 `hc read`, `hc send`; see `hc --skill`), never with your own sub-agent tool or `&`. To show

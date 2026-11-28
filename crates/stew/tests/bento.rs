@@ -1,5 +1,5 @@
 //! A bento site against a stand-in bento whose cells are dirs: `new` makes a cell and
-//! clones in it, status asks the site once, `down` checks as in a box (no local path
+//! clones in it, status asks the site once, a box's `new` lands on its own site, `down` checks as in a box (no local path
 //! survives) and removes the cell, the export runs outside every cell.
 
 mod common;
@@ -91,6 +91,19 @@ fn a_box_site() {
     let v: serde_json::Value = serde_json::from_str(&w.ok(&["status", "--json"]).stdout).unwrap();
     assert_eq!(v["stews"][0]["live"], "up");
     assert_eq!(calls().matches("cell ls").count(), 1);
+
+    // from inside the box, on the boxes' socket: `new` places on the box's own site
+    let r = w.stew_box(&["new", "--title", "sub"], &cell);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let sub = r.stdout.trim().to_string();
+    assert_eq!(w.placed()[&sub]["site"], "b");
+    assert_eq!(
+        w.file(&sub, "stew.yaml").unwrap(),
+        format!("state: active\ntitle: 'sub'\nfrom: {id}\n")
+    );
+    assert_eq!(w.stew_box(&["down", "--force", &sub], &cell).code, 2);
+    w.ok(&["down", "--force", &sub]);
+    calls();
 
     // in a box no local path survives: these remotes don't count, so `down` refuses
     let r = w.stew(&["down", &id]);

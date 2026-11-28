@@ -1,5 +1,5 @@
 # services.stew on home-manager: stew (the daemon and the CLI), hc, and the hub's units
-# (./units.nix): the daemon on its socket, the always-on hc core, and the hourly timer
+# (./units.nix): the daemon on its two sockets, the always-on hc core, and the hourly timer
 # (sessions export to the transcripts repo, the skills dir). The
 # packages default to this flake's and nixpkgs'; the units use their store paths, never a
 # profile, so what host stews' agents may run is `agentPackages` (and `extraPackages`).
@@ -8,7 +8,7 @@
 # herdr-app `stews` panel and the `stews` layout that shows it (../herdr) into herdr-app's
 # config dir, file by file (the dirs stay herdr-app's).
 # With bento's module (`programs.bento`) imported, `bento.enable` (off by default) adds
-# stew's parts to bento's global config: the `stew` channel to the hub's socket, stew and
+# stew's parts to bento's global config: the `stew` channel to the hub's box socket, stew and
 # hc as box tools (pinned to this flake's rev), the skills dir in both agents' skills dirs,
 # and `STEW_HUB`. Each stew's cell gets its own `HC_SESSION` from stew; the hub's core is
 # hc's default session.
@@ -27,7 +27,7 @@ let
 in
 {
   options.services.stew = {
-    enable = lib.mkEnableOption "stew's hub: the daemon on its socket, the hc core and the hourly timer";
+    enable = lib.mkEnableOption "stew's hub: the daemon on its sockets, the hc core and the hourly timer";
     package = lib.mkOption {
       type = lib.types.package;
       default = self.packages.${system}.stew;
@@ -120,10 +120,12 @@ in
       };
       hubSocket = lib.mkOption {
         type = lib.types.str;
-        default = "~/.local/state/stew/stew.sock";
+        default = "~/.local/state/stew/box.sock";
         description = ''
-          The `stew` channel's host socket: the hub's, `stew.socket`'s `%S/stew/stew.sock`
-          (bento expands `~`; set this when `XDG_STATE_HOME` is not `~/.local/state`).
+          The `stew` channel's host socket: the hub's socket for boxes, `stew-box.socket`'s
+          `%S/stew/box.sock`, which takes only what a box may ask (bento expands `~`; set
+          this when `XDG_STATE_HOME` is not `~/.local/state`). Not the host's
+          `stew.sock`: every process in every cell reaches the channel.
         '';
       };
     };

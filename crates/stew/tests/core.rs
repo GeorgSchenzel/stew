@@ -1,6 +1,6 @@
 //! The core on the host driver against scratch remotes: `new` (placed and backlog), the lock
-//! hook, `up`/`down` and back, `down` refusing unpushed work, `repo add` and `repo drop`, and the protocol
-//! version. The hub's hc core is not running here: connecting a stew is a warning.
+//! hook, `up`/`down` and back, `down` refusing unpushed work, `repo add` and `repo drop`, the protocol
+//! version, and what the boxes' socket refuses. The hub's hc core is not running here: connecting a stew is a warning.
 
 mod common;
 
@@ -464,6 +464,64 @@ fn other_protocol_versions_are_refused() {
         }
         r => panic!("{r:?}"),
     }
+}
+
+/// The boxes' socket takes only a short list, and nothing on a site that is no sandbox:
+/// from a stew placed on a host site (as a box could claim to be), every call that would
+/// change it or place, start or stop anything is refused; a backlog stew and status work.
+#[test]
+fn the_box_socket_refuses() {
+    let w = World::new("");
+    let a = w.env.remote("a", &["main"], "main");
+    let id = w.new_stew(&[a.to_str().unwrap()]);
+    let root = w.root(&id);
+    let refused = |args: &[&str], what: &str| {
+        let r = w.stew_box(args, &root);
+        assert_eq!(r.code, 2, "{args:?}: {}", r.stderr);
+        assert!(r.stderr.contains(what), "{args:?}: {}", r.stderr);
+    };
+    let not_from_a_box = "is not available from a box";
+    refused(&["down", &id], not_from_a_box);
+    refused(&["down", "--force", &id], not_from_a_box);
+    refused(&["new", "--site", "t"], not_from_a_box);
+    refused(&["up", &id, "--site", "t2"], not_from_a_box);
+    refused(&["repo", "drop", "--force", "a"], not_from_a_box);
+    refused(&["export"], not_from_a_box);
+    refused(&["skills"], not_from_a_box);
+    refused(&["exec", &id, "--", "true"], not_from_a_box);
+    refused(&["enter", &id], not_from_a_box);
+    refused(&["attach", &format!("{id}/claude-1")], not_from_a_box);
+    // its own site is no sandbox: nothing placed, started or changed there
+    let own_site = "only on the caller's own site";
+    refused(&["agent", &id, "hi"], own_site);
+    refused(&["new"], own_site);
+    refused(&["up", &id], own_site);
+    refused(&["repo", "drop", "a"], "no sandbox");
+    refused(&["repo", "add", a.to_str().unwrap()], "no sandbox");
+    assert!(root.join("a/README").is_file());
+    // outside any stew it is no better
+    let r = w.stew_box(&["new"], &w.env.base);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(r.stderr.contains(own_site), "{}", r.stderr);
+
+    // what changes no site works
+    let backlog = w.stew_box(&["new", "--backlog", "--title", "later"], &root);
+    assert_eq!(backlog.code, 0, "{}", backlog.stderr);
+    let later = backlog.stdout.trim();
+    assert_eq!(
+        w.file(later, "stew.yaml").unwrap(),
+        format!("state: backlog\ntitle: 'later'\nfrom: {id}\n")
+    );
+    let r = w.stew_box(&["status", "--json"], &root);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(
+        r.stdout.contains(later) && r.stdout.contains(&id),
+        "{}",
+        r.stdout
+    );
+    assert_eq!(w.stew_box(&["repo", "ls"], &root).code, 0);
+    // and the host's socket still takes everything
+    w.ok(&["down", &id]);
 }
 
 /// `down`'s last lock: notes/ brought up to its remote first, stew's lock committed on top,

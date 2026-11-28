@@ -69,7 +69,11 @@ impl Hub {
         })
     }
 
-    fn driver(&self, config: &Config, site: Option<&str>) -> Result<(String, Box<dyn Driver>)> {
+    pub(crate) fn driver(
+        &self,
+        config: &Config,
+        site: Option<&str>,
+    ) -> Result<(String, Box<dyn Driver>)> {
         let (name, site) = config.site(site)?;
         Ok((name, driver::for_site(&site, &self.paths, &self.socket)))
     }

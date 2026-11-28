@@ -11,7 +11,7 @@ pub struct Paths {
     pub home: PathBuf,
     /// `~/.config/stew`: config.yaml.
     pub config: PathBuf,
-    /// `~/.local/state/stew`: the daemon's state file and its socket.
+    /// `~/.local/state/stew`: the daemon's state file and its sockets.
     pub state: PathBuf,
     /// `~/.local/share/stew`: the notes mirror, the transcripts, the skills dir.
     pub data: PathBuf,
@@ -38,8 +38,8 @@ impl Paths {
         })
     }
 
-    /// The hub's one socket: `~/.local/state/stew/stew.sock` (a path without the uid in it,
-    /// so bento's config can name it as `~/…` for the box channel).
+    /// The hub's socket for the host: `~/.local/state/stew/stew.sock` (the boxes' is
+    /// `box.sock` beside it, systemd's or `--box-socket`).
     pub fn socket(&self) -> PathBuf {
         self.state.join("stew.sock")
     }

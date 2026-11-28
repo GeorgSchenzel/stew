@@ -1,8 +1,8 @@
 #![allow(dead_code)]
 
 //! A scratch world for stew's tests: its own HOME, git config, XDG and runtime dirs, a bare
-//! notes remote, repos as bare remotes, the daemon in the foreground on its own socket, and
-//! the CLI as its client. Nothing of the user's (config, state, hc cores) is touched.
+//! notes remote, repos as bare remotes, the daemon in the foreground on its own sockets (the
+//! host's and the boxes'), and the CLI as its client. Nothing of the user's (config, state, hc cores) is touched.
 
 use std::fs;
 use std::io::Write;
@@ -184,6 +184,8 @@ pub struct World {
     pub stews: PathBuf,
     pub transcripts: PathBuf,
     pub socket: PathBuf,
+    /// The boxes' socket (what bento's channel would reach).
+    pub box_socket: PathBuf,
     /// Dirs put first on the daemon's PATH.
     pub path: Vec<PathBuf>,
     pub daemon: Option<Kid>,
@@ -209,12 +211,14 @@ impl World {
             ),
         );
         let socket = env.base.join("run/stew.sock");
+        let box_socket = env.base.join("run/box.sock");
         let mut w = World {
             env,
             notes,
             stews,
             transcripts,
             socket,
+            box_socket,
             path: vec![],
             daemon: None,
         };
@@ -227,14 +231,17 @@ impl World {
         self.daemon.take();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_stew"));
         cmd.args(["daemon", "--socket", self.socket.to_str().unwrap()])
+            .args(["--box-socket", self.box_socket.to_str().unwrap()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         self.env.envs(&mut cmd);
         cmd.env("PATH", self.path_var());
         self.daemon = Some(Kid(cmd.spawn().unwrap()));
-        let socket = self.socket.clone();
-        wait_for("the daemon", 10, || UnixStream::connect(&socket).is_ok());
+        let (socket, box_socket) = (self.socket.clone(), self.box_socket.clone());
+        wait_for("the daemon", 10, || {
+            UnixStream::connect(&socket).is_ok() && UnixStream::connect(&box_socket).is_ok()
+        });
     }
 
     /// `path`, then the dir of the stew binary (host stews' processes find `stew` there),
@@ -253,6 +260,15 @@ impl World {
     }
 
     pub fn stew_in(&self, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Run {
+        self.stew_on(&self.socket, args, cwd, stdin)
+    }
+
+    /// `stew` in `cwd` as a process in a box runs it: on the boxes' socket.
+    pub fn stew_box(&self, args: &[&str], cwd: &Path) -> Run {
+        self.stew_on(&self.box_socket, args, cwd, None)
+    }
+
+    fn stew_on(&self, socket: &Path, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Run {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_stew"));
         cmd.args(args)
             .current_dir(cwd)
@@ -260,7 +276,7 @@ impl World {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         self.env.envs(&mut cmd);
-        cmd.env("STEW_HUB", format!("unix:{}", self.socket.display()));
+        cmd.env("STEW_HUB", format!("unix:{}", socket.display()));
         let mut child = cmd.spawn().unwrap();
         {
             let mut i = child.stdin.take().unwrap();

@@ -1,6 +1,7 @@
-# The hub's user units, as home-manager's `systemd.user` attrsets: the daemon on its one
-# socket (`stew.socket`, `stew.service`), the hub's always-on hc core (`stew-hc.service`),
-# and the hourly timer (`stew-hourly.timer`: sessions export, the skills dir).
+# The hub's user units, as home-manager's `systemd.user` attrsets: the daemon on its two
+# sockets (`stew.socket`, `stew-box.socket`, `stew.service`), the hub's always-on hc core
+# (`stew-hc.service`), and the hourly timer (`stew-hourly.timer`: sessions export, the
+# skills dir).
 # Everything comes from store paths (never a profile): ExecStart names the packages, and
 # PATH is built from them. Every unit's PATH reaches `stew` (hc's vias run `stew exec` by
 # name), hc, git, ssh, sh and the coreutils, find, grep and sed the scripts use, plus
@@ -35,12 +36,27 @@ let
   ];
 in
 {
-  # one socket for the host CLI and the stews (the bento channel's host end, host stews'
-  # `STEW_HUB`), in the state dir: a path without the uid, so bento's config can name it
+  # two sockets in the state dir (paths without the uid, so bento's config can name them),
+  # told apart by their names (`LISTEN_FDNAMES`): the host's, for the host CLI and host
+  # stews' `STEW_HUB`, which may ask anything; and the boxes', the bento channel's host end,
+  # which may ask only a short list
   sockets.stew = {
-    Unit.Description = "stew hub socket";
+    Unit.Description = "stew hub socket (the host's)";
     Socket = {
       ListenStream = "%S/stew/stew.sock";
+      FileDescriptorName = "host";
+      SocketMode = "0600";
+      DirectoryMode = "0700";
+    };
+    Install.WantedBy = [ "sockets.target" ];
+  };
+
+  sockets.stew-box = {
+    Unit.Description = "stew hub socket (the boxes')";
+    Socket = {
+      ListenStream = "%S/stew/box.sock";
+      FileDescriptorName = "box";
+      Service = "stew.service";
       SocketMode = "0600";
       DirectoryMode = "0700";
     };
@@ -50,8 +66,14 @@ in
   services.stew = {
     Unit = {
       Description = "stew hub daemon";
-      Requires = [ "stew.socket" ];
-      After = [ "stew.socket" ];
+      Requires = [
+        "stew.socket"
+        "stew-box.socket"
+      ];
+      After = [
+        "stew.socket"
+        "stew-box.socket"
+      ];
     };
     # always on from login (and socket-activated, so a call before that starts it too).
     # What the daemon starts outlives it: a box's VM (bento detaches it from the session,
@@ -59,6 +81,11 @@ in
     # control-group, a restart (as at a switch) killed every box it had started.
     Service = {
       ExecStart = "${lib.getExe stew} daemon";
+      # both sockets, whichever started it
+      Sockets = [
+        "stew.socket"
+        "stew-box.socket"
+      ];
       Environment = env;
       KillMode = "process";
       Restart = "on-failure";

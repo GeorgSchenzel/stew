@@ -1,9 +1,12 @@
-//! The hub daemon: one request per connection, JSON lines (`proto`), on one socket that the
-//! host CLI and the stews (the box channel's host end, the host driver's `STEW_HUB`) share.
-//! It never touches a stew's files; it reaches remotes with `git` and sites through their
-//! drivers. A request of another protocol version is refused.
+//! The hub daemon: one request per connection, JSON lines (`proto`), on two sockets: the
+//! host's (the host CLI, the host driver's `STEW_HUB`), which may ask anything, and the
+//! boxes' (the box channel's host end), which may ask only a short list (`box_may`, and the
+//! site rule of `Hub::box_call`): what a box may not ask is not there. It never touches a
+//! stew's files; it reaches remotes with `git` and sites through their drivers. A request of
+//! another protocol version is refused.
 //!
-//! Under systemd it takes its socket from socket activation (`LISTEN_FDS`, fd 3).
+//! Under systemd it takes its sockets from socket activation (`LISTEN_FDS`, told apart by
+//! `LISTEN_FDNAMES`).
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -22,9 +25,48 @@ use crate::paths::Paths;
 use crate::proto::{Call, Reply, Request, VERSION, send};
 use crate::state::StateFile;
 
+/// Which socket a connection came in on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Door {
+    /// The host's: the CLI on the host and host stews (the host is no sandbox). Anything.
+    Host,
+    /// The boxes' (bento's channel, handed to every process in every cell): the short list.
+    Box,
+}
+
+/// What a call a box may ask needs beyond being on the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    /// Nothing: it changes no site.
+    Nothing,
+    /// It places or starts on the caller's own site: the site the stew named in the
+    /// request's `stew` is placed on, which must be a sandbox.
+    OwnSite,
+    /// It runs where the stew it names is placed, which must be a sandbox (or nowhere).
+    NoHostSite,
+}
+
+/// The box socket's short list: what a box may ask and what that needs, else what it asked
+/// for that is not available from a box.
+pub fn box_may(call: &Call) -> std::result::Result<Need, &'static str> {
+    match call {
+        Call::Status { .. } | Call::RepoLs => Ok(Need::Nothing),
+        Call::New { site: Some(_), .. } | Call::Up { site: Some(_), .. } => Err("--site"),
+        Call::New { backlog: true, .. } => Ok(Need::Nothing),
+        Call::New { .. } | Call::Up { .. } | Call::Agent { .. } => Ok(Need::OwnSite),
+        Call::RepoDrop { force: true, .. } => Err("--force"),
+        Call::RepoAdd { .. } | Call::RepoDrop { .. } => Ok(Need::NoHostSite),
+        Call::Down { .. } => Err("`stew down`"),
+        Call::Export { .. } => Err("`stew export`"),
+        Call::Skills => Err("`stew skills`"),
+        Call::Where { .. } => Err("`stew exec` and `stew enter`"),
+        Call::Attach { .. } => Err("`stew attach`"),
+    }
+}
+
 pub struct Hub {
     pub paths: Paths,
-    /// The socket this hub listens on (the host driver's `STEW_HUB`).
+    /// The host's socket (the host driver's `STEW_HUB`).
     pub socket: PathBuf,
     /// Serializes git in the mirror (concurrent fetches fight over its lock files), and
     /// holds when it was last fetched (none: not since it changed).
@@ -60,12 +102,20 @@ impl Hub {
         self.busy.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    pub fn handle(&self, req: Request) -> Reply {
-        let res = match &req.stew {
-            Some(s) => crate::id::check(s).map(|_| Some(s.as_str())),
-            None => Ok(None),
-        }
-        .and_then(|caller| self.dispatch(req.call.clone(), caller));
+    pub fn handle(&self, req: Request, door: Door) -> Reply {
+        let res = (|| {
+            let caller = match &req.stew {
+                Some(s) => crate::id::check(s).map(|_| Some(s.as_str()))?,
+                None => None,
+            };
+            // the config is read per request, so edits apply without a restart
+            let config = Config::load(&self.paths)?;
+            let call = match door {
+                Door::Host => req.call.clone(),
+                Door::Box => self.box_call(&config, req.call.clone(), caller)?,
+            };
+            self.dispatch(&config, call, caller)
+        })();
         match res {
             Ok(r) => r,
             Err(e) => Reply::Error {
@@ -75,9 +125,71 @@ impl Hub {
         }
     }
 
-    fn dispatch(&self, call: Call, caller: Option<&str>) -> Result<Reply> {
-        // the config is read per request, so edits apply without a restart
-        let config = Config::load(&self.paths)?;
+    /// A call from a box as the hub runs it: on the list (`box_may`), and on the caller's
+    /// own site where it places or starts something (made explicit in the call), never on a
+    /// site that is no sandbox. The caller's `stew` is its own word: what it names must be
+    /// placed in a sandbox, so a box can't cause anything on a host site.
+    fn box_call(&self, config: &Config, call: Call, caller: Option<&str>) -> Result<Call> {
+        let need = box_may(&call)
+            .map_err(|w| Error::Refused(format!("{w} is not available from a box")))?;
+        let sandbox = |site: &str| {
+            self.driver(config, Some(site))
+                .is_ok_and(|(_, d)| d.sandbox())
+        };
+        match need {
+            Need::Nothing => Ok(call),
+            Need::NoHostSite => {
+                let (Call::RepoAdd { id, .. } | Call::RepoDrop { id, .. }) = &call else {
+                    unreachable!("box_may")
+                };
+                match id.as_deref().or(caller).and_then(|i| self.placed(i)) {
+                    Some(site) if !sandbox(&site) => Err(Error::Refused(format!(
+                        "from a box, not on {site}: it is no sandbox"
+                    ))),
+                    _ => Ok(call),
+                }
+            }
+            Need::OwnSite => {
+                let own = caller
+                    .and_then(|c| self.placed(c))
+                    .filter(|s| sandbox(s))
+                    .ok_or_else(|| {
+                        Error::Refused(
+                            "from a box, only on the caller's own site: run it in a stew placed in a box"
+                                .into(),
+                        )
+                    })?;
+                let elsewhere = |id: &str, on: &str| {
+                    Error::Refused(format!(
+                        "stew {id} is placed on {on}: from a box, only on the caller's own site ({own})"
+                    ))
+                };
+                let mut call = call;
+                match &mut call {
+                    Call::New { site, .. } => *site = Some(own.clone()),
+                    Call::Up { id, site } => {
+                        if let Some(on) = self.placed(id).filter(|on| on != &own) {
+                            return Err(elsewhere(id, &on));
+                        }
+                        *site = Some(own.clone());
+                    }
+                    Call::Agent { id, .. } => match self.placed(id) {
+                        Some(on) if on == own => {}
+                        Some(on) => return Err(elsewhere(id, &on)),
+                        None => {
+                            return Err(fail!(
+                                "stew {id} is not placed (`stew up {id}` places it)"
+                            ));
+                        }
+                    },
+                    _ => unreachable!("box_may"),
+                }
+                Ok(call)
+            }
+        }
+    }
+
+    fn dispatch(&self, config: &Config, call: Call, caller: Option<&str>) -> Result<Reply> {
         match call {
             Call::New {
                 repos,
@@ -89,7 +201,7 @@ impl Hub {
                 agent,
                 model,
             } => self.new_stew(
-                &config,
+                config,
                 crate::ops::NewArgs {
                     repos,
                     title,
@@ -102,28 +214,28 @@ impl Hub {
                     from: caller.map(String::from),
                 },
             ),
-            Call::Up { id, site } => self.up(&config, &id, site.as_deref()),
-            Call::Down { id, force } => self.down(&config, &id, force),
-            Call::RepoAdd { id, repo } => self.add(&config, own(id.as_deref(), caller)?, &repo),
+            Call::Up { id, site } => self.up(config, &id, site.as_deref()),
+            Call::Down { id, force } => self.down(config, &id, force),
+            Call::RepoAdd { id, repo } => self.add(config, own(id.as_deref(), caller)?, &repo),
             Call::RepoDrop { id, repo, force } => {
-                self.drop_repo(&config, own(id.as_deref(), caller)?, &repo, force)
+                self.drop_repo(config, own(id.as_deref(), caller)?, &repo, force)
             }
             Call::Agent {
                 id,
                 agent,
                 model,
                 task,
-            } => self.agent(&config, &id, agent.as_deref(), model.as_deref(), &task),
-            Call::Status { id } => self.status(&config, id.as_deref()),
-            Call::RepoLs => self.repos(&config),
+            } => self.agent(config, &id, agent.as_deref(), model.as_deref(), &task),
+            Call::Status { id } => self.status(config, id.as_deref()),
+            Call::RepoLs => self.repos(config),
             Call::Attach { agent } => self.attach(&agent),
             Call::Where {
                 id,
                 argv,
                 no_start,
                 tty,
-            } => self.launch(&config, &id, &argv, no_start, tty),
-            Call::Export { push } => self.export(&config, push),
+            } => self.launch(config, &id, &argv, no_start, tty),
+            Call::Export { push } => self.export(config, push),
             Call::Skills => {
                 // one assembly at a time (they share the temporary names)
                 let _lock = self.mirror_lock();
@@ -185,26 +297,46 @@ fn own<'a>(id: Option<&'a str>, caller: Option<&'a str>) -> Result<&'a str> {
         .ok_or_else(|| fail!("which stew? (`stew repo … <id> <repo>`, or run it in a stew)"))
 }
 
-/// The socket systemd passed (socket activation: `LISTEN_PID` is us, `LISTEN_FDS` ≥ 1:
-/// fd 3), if any. As `sd_listen_fds` does, it is made close-on-exec and the variables are
-/// unset, so no child (a host-driver command, bento) inherits the hub's socket. Call it
-/// before any thread starts.
-pub fn activated() -> Option<UnixListener> {
+/// The sockets systemd passed (socket activation: `LISTEN_PID` is us, `LISTEN_FDS` of them
+/// from fd 3), each with its door by its name in `LISTEN_FDNAMES` (`box`: the boxes'; any
+/// other: the host's). As `sd_listen_fds` does, they are made close-on-exec and the
+/// variables are unset, so no child (a host-driver command, bento) inherits the hub's
+/// sockets. Call it before any thread starts.
+pub fn activated() -> Vec<(UnixListener, Door)> {
     use std::os::fd::FromRawFd;
-    let pid: u32 = std::env::var("LISTEN_PID").ok()?.parse().ok()?;
-    let fds: u32 = std::env::var("LISTEN_FDS").ok()?.parse().ok()?;
-    if pid != std::process::id() || fds < 1 {
-        return None;
-    }
-    // SAFETY: single-threaded here (see above); systemd hands fd 3 to this process as a
-    // listening socket and nothing else in the process owns it.
+    let var = |v: &str| std::env::var(v).ok();
+    let (Some(pid), Some(fds)) = (var("LISTEN_PID"), var("LISTEN_FDS")) else {
+        return vec![];
+    };
+    let names = var("LISTEN_FDNAMES").unwrap_or_default();
+    // SAFETY: single-threaded here (see above)
     unsafe {
-        for var in ["LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"] {
-            std::env::remove_var(var);
+        for v in ["LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"] {
+            std::env::remove_var(v);
         }
-        libc::fcntl(3, libc::F_SETFD, libc::FD_CLOEXEC);
-        Some(UnixListener::from_raw_fd(3))
     }
+    let (Ok(pid), Ok(fds)) = (pid.parse::<u32>(), fds.parse::<i32>()) else {
+        return vec![];
+    };
+    if pid != std::process::id() {
+        return vec![];
+    }
+    let mut names = names.split(':');
+    (0..fds)
+        .map(|i| {
+            let fd = 3 + i;
+            let door = match names.next() {
+                Some("box") => Door::Box,
+                _ => Door::Host,
+            };
+            // SAFETY: systemd hands fds 3.. to this process as listening sockets and
+            // nothing else in the process owns them
+            unsafe {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                (UnixListener::from_raw_fd(fd), door)
+            }
+        })
+        .collect()
 }
 
 /// Binds `socket` (replacing a stale socket file, refusing a live one), owner-only.
@@ -224,9 +356,28 @@ pub fn bind(socket: &Path) -> Result<UnixListener> {
     Ok(listener)
 }
 
-/// Serves until killed, a thread per connection.
-pub fn serve(hub: Arc<Hub>, listener: UnixListener) -> Result<()> {
-    eprintln!("stew daemon: listening on {}", hub.socket.display());
+/// Serves until killed: a thread per socket, a thread per connection.
+pub fn serve(hub: Arc<Hub>, listeners: Vec<(UnixListener, Door)>) -> Result<()> {
+    let threads: Vec<_> = listeners
+        .into_iter()
+        .map(|(listener, door)| {
+            let hub = hub.clone();
+            thread::spawn(move || accept(&hub, &listener, door))
+        })
+        .collect();
+    for t in threads {
+        let _ = t.join();
+    }
+    Ok(())
+}
+
+fn accept(hub: &Arc<Hub>, listener: &UnixListener, door: Door) {
+    let addr = listener.local_addr().ok();
+    let path = addr.as_ref().and_then(|a| a.as_pathname());
+    eprintln!(
+        "stew daemon: listening on {} ({door:?})",
+        path.map_or("a socket".into(), |p| p.display().to_string())
+    );
     for conn in listener.incoming() {
         let conn = match conn {
             Ok(c) => c,
@@ -238,12 +389,11 @@ pub fn serve(hub: Arc<Hub>, listener: UnixListener) -> Result<()> {
         };
         let hub = hub.clone();
         thread::spawn(move || {
-            if let Err(e) = connection(&hub, conn) {
+            if let Err(e) = connection(&hub, conn, door) {
                 eprintln!("stew daemon: {e}");
             }
         });
     }
-    Ok(())
 }
 
 thread_local! {
@@ -277,7 +427,7 @@ pub fn parse_request(line: &str) -> Result<Request> {
     serde_json::from_value(v).map_err(|e| fail!("bad request: {e}"))
 }
 
-fn connection(hub: &Hub, conn: UnixStream) -> std::io::Result<()> {
+fn connection(hub: &Hub, conn: UnixStream, door: Door) -> std::io::Result<()> {
     // one line, of bounded size (a longer one reads as cut off)
     let mut r = BufReader::new((&conn).take(crate::proto::MAX_REQUEST));
     let mut line = String::new();
@@ -289,7 +439,7 @@ fn connection(hub: &Hub, conn: UnixStream) -> std::io::Result<()> {
             if req.progress {
                 PROGRESS.with(|p| *p.borrow_mut() = conn.try_clone().ok());
             }
-            let reply = hub.handle(req);
+            let reply = hub.handle(req, door);
             PROGRESS.with(|p| *p.borrow_mut() = None);
             reply
         }
@@ -305,6 +455,112 @@ fn connection(hub: &Hub, conn: UnixStream) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use crate::proto::ErrorKind;
+
+    /// Every call on the box socket: on the list (with what it needs), or not available.
+    #[test]
+    fn what_a_box_may_ask() {
+        let new = |backlog, site: Option<&str>, start| Call::New {
+            repos: vec!["app".into()],
+            title: None,
+            brief: Some("b".into()),
+            backlog,
+            site: site.map(String::from),
+            start,
+            agent: start.then(|| "claude".into()),
+            model: start.then(|| "m".into()),
+        };
+        let id = || "brisk-otter".to_string();
+        let cases = [
+            (Call::Status { id: None }, Ok(Need::Nothing)),
+            (Call::Status { id: Some(id()) }, Ok(Need::Nothing)),
+            (Call::RepoLs, Ok(Need::Nothing)),
+            (new(true, None, false), Ok(Need::Nothing)),
+            (new(false, None, false), Ok(Need::OwnSite)),
+            (new(false, None, true), Ok(Need::OwnSite)),
+            (new(false, Some("desktop-host"), false), Err("--site")),
+            (new(true, Some("desktop"), false), Err("--site")),
+            (
+                Call::Up {
+                    id: id(),
+                    site: None,
+                },
+                Ok(Need::OwnSite),
+            ),
+            (
+                Call::Up {
+                    id: id(),
+                    site: Some("desktop".into()),
+                },
+                Err("--site"),
+            ),
+            (
+                Call::RepoAdd {
+                    id: None,
+                    repo: "app".into(),
+                },
+                Ok(Need::NoHostSite),
+            ),
+            (
+                Call::RepoDrop {
+                    id: Some(id()),
+                    repo: "app".into(),
+                    force: false,
+                },
+                Ok(Need::NoHostSite),
+            ),
+            (
+                Call::RepoDrop {
+                    id: None,
+                    repo: "app".into(),
+                    force: true,
+                },
+                Err("--force"),
+            ),
+            (
+                Call::Agent {
+                    id: id(),
+                    agent: None,
+                    model: None,
+                    task: "t".into(),
+                },
+                Ok(Need::OwnSite),
+            ),
+            (
+                Call::Down {
+                    id: id(),
+                    force: false,
+                },
+                Err("`stew down`"),
+            ),
+            (
+                Call::Down {
+                    id: id(),
+                    force: true,
+                },
+                Err("`stew down`"),
+            ),
+            (Call::Export { push: true }, Err("`stew export`")),
+            (Call::Skills, Err("`stew skills`")),
+            (
+                Call::Where {
+                    id: id(),
+                    argv: vec!["sh".into()],
+                    no_start: false,
+                    tty: false,
+                },
+                Err("`stew exec` and `stew enter`"),
+            ),
+            (
+                Call::Attach {
+                    agent: "claude-1".into(),
+                },
+                Err("`stew attach`"),
+            ),
+        ];
+        for (call, want) in cases {
+            assert_eq!(box_may(&call), want, "{call:?}");
+        }
+    }
 
     #[test]
     fn other_versions_are_refused() {

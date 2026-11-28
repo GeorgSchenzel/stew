@@ -3,7 +3,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-use stew::daemon::{self, Hub};
+use stew::daemon::{self, Door, Hub};
 use stew::error::{Error, Result};
 use stew::paths::Paths;
 use stew::proto::{Call, Reply, Request};
@@ -106,11 +106,14 @@ enum Cmd {
     Skills,
     /// Print the stew skill
     Skill,
-    /// The hub's daemon (systemd starts it; in tests, in the foreground)
+    /// The hub's daemon (systemd starts it, on its two sockets; in tests, in the foreground)
     Daemon {
-        /// Listen here instead of ~/.local/state/stew/stew.sock (or systemd's socket)
+        /// Listen here instead of ~/.local/state/stew/stew.sock (or systemd's sockets)
         #[arg(long)]
         socket: Option<PathBuf>,
+        /// Listen here for boxes too, who may ask only a short list (none: no box socket)
+        #[arg(long)]
+        box_socket: Option<PathBuf>,
     },
 }
 
@@ -148,16 +151,22 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<u8> {
     let paths = Paths::from_env()?;
     match cli.cmd {
-        Cmd::Daemon { socket } => {
-            let (listener, socket) = match (socket, daemon::activated()) {
-                (None, Some(l)) => (l, paths.socket()),
-                (socket, _) => {
-                    let socket = socket.unwrap_or_else(|| paths.socket());
-                    (daemon::bind(&socket)?, socket)
+        Cmd::Daemon { socket, box_socket } => {
+            let activated = daemon::activated();
+            let given = socket.is_some() || box_socket.is_some();
+            let listeners = if activated.is_empty() || given {
+                let host = socket.clone().unwrap_or_else(|| paths.socket());
+                let mut l = vec![(daemon::bind(&host)?, Door::Host)];
+                if let Some(b) = &box_socket {
+                    l.push((daemon::bind(b)?, Door::Box));
                 }
+                l
+            } else {
+                activated
             };
+            let socket = socket.unwrap_or_else(|| paths.socket());
             let hub = Arc::new(Hub::open(paths, socket)?);
-            daemon::serve(hub, listener)?;
+            daemon::serve(hub, listeners)?;
             Ok(0)
         }
         Cmd::Skill => {
