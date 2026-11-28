@@ -18,7 +18,6 @@ pub mod refs;
 pub mod runtime;
 pub mod show;
 pub mod skills;
-pub mod state;
 pub mod status;
 pub mod transcripts;
 pub mod url;

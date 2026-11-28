@@ -2,7 +2,7 @@
 
 //! A scratch world for stew's tests: its own HOME, git config, XDG and runtime dirs, a bare
 //! notes remote, repos as bare remotes, the daemon in the foreground on its own sockets (the
-//! host's and the boxes'), and the CLI as its client. Nothing of the user's (config, state, hc cores) is touched.
+//! host's and the boxes'), and the CLI as its client. Nothing of the user's (config, hc cores) is touched.
 
 use std::fs;
 use std::io::Write;
@@ -326,11 +326,20 @@ impl World {
             .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    /// The placements in the hub's state file.
+    /// Where status says the stews it lists are placed: `{<id>: {"site", "live"}}`.
     pub fn placed(&self) -> serde_json::Value {
-        let text = fs::read_to_string(self.env.home.join(".local/state/stew/state.json"))
-            .unwrap_or_else(|_| "{}".into());
-        serde_json::from_str::<serde_json::Value>(&text).unwrap()["stews"].clone()
+        let r = self.ok(&["status", "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&r.stdout).unwrap();
+        let mut out = serde_json::Map::new();
+        for s in v["stews"].as_array().unwrap() {
+            if !s["site"].is_null() {
+                out.insert(
+                    s["id"].as_str().unwrap().into(),
+                    serde_json::json!({"site": s["site"], "live": s["live"]}),
+                );
+            }
+        }
+        out.into()
     }
 
     pub fn git(&self, dir: &Path, args: &[&str]) -> String {

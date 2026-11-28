@@ -657,30 +657,21 @@ fn a_lock_left_staged_is_no_finding() {
     assert!(w.file(&id, "stew.lock").unwrap().contains("branch: 'y'"));
 }
 
-/// A placement that exists but was never recorded (the daemon killed while placing) is taken
-/// by `up`: recorded, what the lock names and is missing cloned, the rest left alone.
+/// A stew is placed where its place is: a dir moved to another site's root is placed there,
+/// with nothing recorded by the hub. `up` of a placed stew starts it and sets the notes hook
+/// again, leaving what is in it alone; `--site` naming another site is refused.
 #[test]
-fn up_takes_a_placement_never_recorded() {
-    let mut w = World::new("");
+fn a_place_is_a_placed_stew() {
+    let w = World::new("");
     let a = w.env.remote("a", &["main"], "main");
     let id = w.new_stew(&[a.to_str().unwrap()]);
     let root = w.root(&id);
     w.sh(
         &root,
-        "rm -rf a && echo mine > notes/keep.txt && git -C notes config --unset core.hooksPath",
-    );
-    w.env
-        .write(".local/state/stew/state.json", "{\"stews\": {}}");
-    w.start();
-    assert_ne!(
-        w.stew(&["down", &id]).code,
-        0,
-        "not placed as far as the hub knows"
+        "echo mine > notes/keep.txt && git -C notes config --unset core.hooksPath",
     );
     let r = w.ok(&["up", &id]);
-    assert!(r.stderr.contains("taking it as it is"), "{}", r.stderr);
-    assert_eq!(w.placed()[&id]["site"], "t");
-    assert!(root.join("a/README").is_file());
+    assert!(r.stderr.contains("starting it on t"), "{}", r.stderr);
     assert_eq!(
         fs::read_to_string(root.join("notes/keep.txt")).unwrap(),
         "mine\n"
@@ -689,6 +680,16 @@ fn up_takes_a_placement_never_recorded() {
         w.git(&root.join("notes"), &["config", "core.hooksPath"])
             .ends_with("stew-hooks")
     );
+    let r = w.stew(&["up", &id, "--site", "t2"]);
+    assert_ne!(r.code, 0);
+    assert!(r.stderr.contains("is placed on t"), "{}", r.stderr);
+
+    // moved by hand to t2's root: placed on t2
+    let elsewhere = w.env.base.join("stews2");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::rename(&root, elsewhere.join(&id)).unwrap();
+    assert_eq!(w.placed()[&id]["site"], "t2");
+    w.ok(&["up", &id]);
 }
 
 /// `repo drop`: a placed stew's clone goes after its own pushed check (its lock is the next
@@ -768,24 +769,28 @@ fn repo_drop() {
     assert!(w.root(&later).join("a/README").is_file());
 }
 
-/// `up` takes a place that is there only once it is this stew's: notes/ a clone of its own
+/// clone.sh changes nothing in a place that is not this stew's: notes/ a clone of its own
 /// (not a dir inside another repo) of the notes remote on stew/<id>, each repo dir a clone
-/// of its own; anything else is refused and nothing is changed.
+/// of its own; anything else refuses (exit 3). Through `up` of a placed stew, that is a
+/// warning that the hook was not set again.
 #[test]
-fn up_refuses_a_place_that_is_not_the_stews() {
-    let mut w = World::new("");
+fn clone_refuses_a_place_that_is_not_the_stews() {
+    let w = World::new("");
     let a = w.env.remote("a", &["main"], "main");
     let id = w.new_stew(&[a.to_str().unwrap()]);
     let root = w.root(&id);
     let notes = root.join("notes");
-    w.env
-        .write(".local/state/stew/state.json", "{\"stews\": {}}");
-    w.start();
-    let refused = |w: &World, what: &str| {
-        let r = w.stew(&["up", &id]);
-        assert_ne!(r.code, 0);
-        assert!(r.stderr.contains(what), "{what}: {}", r.stderr);
-        assert!(w.placed().get(&id).is_none());
+    let url = w.git(&notes, &["remote", "get-url", "origin"]);
+    let clone = |what: &str| {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", stew::inspect::CLONE, "stew", &url, &id, "hook"])
+            .args(["a", a.to_str().unwrap(), "", ""])
+            .current_dir(&root);
+        w.env.envs(&mut cmd);
+        let out = cmd.output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(3), "{what}: {err}");
+        assert!(err.contains(what), "{what}: {err}");
     };
 
     // notes/ no repo, in a stews dir that is inside another repo: that repo is untouched
@@ -794,7 +799,15 @@ fn up_refuses_a_place_that_is_not_the_stews() {
     let saved = w.env.base.join("saved-notes");
     fs::rename(&notes, &saved).unwrap();
     fs::create_dir(&notes).unwrap();
-    refused(&w, "notes/ is there but is not a git clone of its own");
+    clone("notes/ is there but is not a git clone of its own");
+    let r = w.ok(&["up", &id]);
+    assert!(
+        r.stderr.contains("the notes hook was not set again")
+            && r.stderr
+                .contains("notes/ is there but is not a git clone of its own"),
+        "{}",
+        r.stderr
+    );
     assert_eq!(
         fs::read_to_string(w.stews.join(".git/config")).unwrap(),
         outer
@@ -805,23 +818,22 @@ fn up_refuses_a_place_that_is_not_the_stews() {
 
     // another branch; another remote; a repo dir that is no clone
     w.sh(&notes, "git switch -qc other");
-    refused(&w, "notes/ is on other, not stew/");
+    clone("notes/ is on other, not stew/");
     w.sh(&notes, &format!("git switch -q stew/{id}"));
-    let url = w.git(&notes, &["remote", "get-url", "origin"]);
     w.git(
         &notes,
         &["remote", "set-url", "origin", "/elsewhere/notes.git"],
     );
-    refused(&w, "notes/ is a clone of '/elsewhere/notes.git'");
+    clone("notes/ is a clone of '/elsewhere/notes.git'");
     w.git(&notes, &["remote", "set-url", "origin", &url]);
     let saved = w.env.base.join("saved-a");
     fs::rename(root.join("a"), &saved).unwrap();
     fs::create_dir(root.join("a")).unwrap();
-    refused(&w, "a is there but is not a git clone of its own");
+    clone("a is there but is not a git clone of its own");
     fs::remove_dir(root.join("a")).unwrap();
     fs::rename(&saved, root.join("a")).unwrap();
 
-    // all its own again: taken
-    w.ok(&["up", &id]);
-    assert_eq!(w.placed()[&id]["site"], "t");
+    // all its own again: `up` sets the hook without a word
+    let r = w.ok(&["up", &id]);
+    assert!(!r.stderr.contains("not set again"), "{}", r.stderr);
 }

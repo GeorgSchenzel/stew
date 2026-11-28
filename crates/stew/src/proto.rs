@@ -200,8 +200,7 @@ pub enum Reply {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Stew {
     pub id: String,
-    /// `backlog`, `active`, `done`, or what its `stew.yaml` says (`unknown`: placed, but
-    /// its branch is not on the hub's mirror).
+    /// `backlog`, `active`, `done`, or what its `stew.yaml` says.
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -214,10 +213,11 @@ pub struct Stew {
     pub blocked: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    /// The site it is placed on.
+    /// The site it is placed on: the one that lists a place of its id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
-    /// Placed: the site's word for it (`up`, `not running`, `missing`, `unreachable`).
+    /// Placed: the site's word for it (bento: `up`, `down` while its box is stopped; host:
+    /// `up`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<String>,
     #[serde(default)]

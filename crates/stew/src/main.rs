@@ -165,7 +165,7 @@ fn run(cli: Cli) -> Result<u8> {
                 activated
             };
             let socket = socket.unwrap_or_else(|| paths.socket());
-            let hub = Arc::new(Hub::open(paths, socket)?);
+            let hub = Arc::new(Hub::open(paths, socket));
             daemon::serve(hub, listeners)?;
             Ok(0)
         }

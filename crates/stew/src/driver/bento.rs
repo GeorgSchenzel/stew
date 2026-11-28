@@ -111,8 +111,8 @@ fn message(stderr: &str) -> String {
     }
 }
 
-/// The cells of `bento cell ls <box> --json` and their states (`up`; a stopped box lists
-/// none).
+/// The cells of `bento cell ls <box> --json` and their states (`up`; `down` while the box
+/// is stopped: bento lists them then too, never booting it).
 pub fn parse_cells(ls_json: &str) -> Result<BTreeMap<String, String>> {
     let cells: Vec<CellJson> =
         serde_json::from_str(ls_json).map_err(|e| fail!("bento cell ls --json: {e}"))?;
@@ -391,10 +391,10 @@ mod tests {
     fn parses_ls_and_ports() {
         let ls = r#"[
             {"name": "a-b", "dir": "/workspace/a-b", "state": "up"},
-            {"name": "c-d", "dir": "/workspace/c-d", "state": "odd"}]"#;
+            {"name": "c-d", "dir": "/workspace/c-d", "state": "down"}]"#;
         let cells = parse_cells(ls).unwrap();
         assert_eq!(cells["a-b"], "up");
-        assert_eq!(cells["c-d"], "odd");
+        assert_eq!(cells["c-d"], "down");
         assert!(parse_cells("[]").unwrap().is_empty());
         assert!(parse_cells("bento: oops").is_err());
 

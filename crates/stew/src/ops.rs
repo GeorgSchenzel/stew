@@ -1,7 +1,10 @@
 //! The hub's commands on stews: new, up, down, add, agent, export, and where `exec`, `enter`
-//! and `attach` run. The daemon reaches a placed stew only through its site's driver; all
-//! git in clones and `notes/` runs where the stew lives, through `exec` (`inspect`).
+//! and `attach` run. A stew is placed on the site that lists a place of its id (bento: a
+//! cell, host: a dir); the hub keeps no record of it, it asks the sites. The daemon reaches
+//! a placed stew only through its site's driver; all git in clones and `notes/` runs where
+//! the stew lives, through `exec` (`inspect`).
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::agent;
@@ -15,7 +18,6 @@ use crate::notes::{self, lock_yaml, parse_lock};
 use crate::proto::{LockEntry, Reply};
 use crate::refs::ls_remotes;
 use crate::runtime::{self, Hc};
-use crate::state::Placed;
 use crate::transcripts::{self, Exported, Transcripts};
 use crate::url::{looks_like_url, normalize, owner_name, repo_name};
 
@@ -78,25 +80,32 @@ impl Hub {
         Ok((name, driver::for_site(&site, &self.paths, &self.socket)))
     }
 
-    /// The site a stew is placed on, if any.
-    pub fn placed(&self, id: &str) -> Option<String> {
-        let f = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        f.state.stews.get(id).map(|p| p.site.clone())
+    /// What every configured site lists, one call each.
+    pub fn sites(&self, config: &Config) -> Sites {
+        Sites(
+            config
+                .sites()
+                .into_iter()
+                .map(|(name, site)| {
+                    let listed = driver::for_site(&site, &self.paths, &self.socket).stews();
+                    (name, listed)
+                })
+                .collect(),
+        )
+    }
+
+    /// The site a stew is placed on, if any (see `Sites::placed`).
+    pub fn placed(&self, config: &Config, id: &str) -> Result<Option<String>> {
+        self.sites(config).placed(id)
     }
 
     /// A placed stew's site and its driver.
     fn placed_driver(&self, config: &Config, id: &str) -> Result<(String, Box<dyn Driver>)> {
         id::check(id)?;
         let site = self
-            .placed(id)
+            .placed(config, id)?
             .ok_or_else(|| fail!("stew {id} is not placed (`stew up {id}` places it)"))?;
         self.driver(config, Some(&site))
-    }
-
-    fn save_state(&self, f: impl FnOnce(&mut crate::state::State)) -> Result<()> {
-        let mut file = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        f(&mut file.state);
-        file.save()
     }
 
     pub fn new_stew(&self, config: &Config, a: NewArgs) -> Result<Reply> {
@@ -132,14 +141,18 @@ impl Hub {
         } else {
             None
         };
-        // where: the site named, else the caller's own, else the default
+        // where: the site named, else the caller's own, else the default; never while a
+        // site can't be asked (what it has is unknown)
         let place = if a.backlog {
             None
         } else {
-            let site = a
-                .site
-                .clone()
-                .or_else(|| a.from.as_deref().and_then(|f| self.placed(f)));
+            let sites = self.sites(config);
+            sites.all_answered("placing a new stew")?;
+            let site = match (&a.site, &a.from) {
+                (Some(s), _) => Some(s.clone()),
+                (None, Some(f)) => sites.find(f)?.map(|(s, _)| s.to_string()),
+                (None, None) => None,
+            };
             Some(self.driver(config, site.as_deref())?)
         };
         let notes_remote = normalize(config.artifacts(&self.paths)?)?;
@@ -244,22 +257,26 @@ impl Hub {
         })
     }
 
-    /// Places a stew from its lock; one placed already is only started and connected again.
+    /// Places a stew from its lock; one placed already (a site lists it) is only started and
+    /// connected again.
     pub fn up(&self, config: &Config, id: &str, site: Option<&str>) -> Result<Reply> {
         id::check(id)?;
         let mut warnings = Vec::new();
-        if let Some(on) = self.placed(id) {
+        // from asking the sites (and reading its lock) to placing it, one command on it at a
+        // time (a `repo drop` meanwhile would be undone)
+        let _busy = self.busy(id)?;
+        let sites = self.sites(config);
+        if let Some((on, _)) = sites.find(id)? {
             if site.is_some_and(|s| s != on) {
                 return Err(fail!(
                     "stew {id} is placed on {on} (`stew down {id}` first to move it)"
                 ));
             }
-            let (_, driver) = self.driver(config, Some(&on))?;
-            let _busy = self.busy(id)?;
+            let (_, driver) = self.driver(config, Some(on))?;
             progress(&format!("{id}: starting it on {on}"));
             warnings.extend(driver.start(id)?);
             // the hook again, so a placed stew gets this stew's lock script, not the one
-            // it was placed with (clone.sh takes what is there and changes only the hook)
+            // it was placed with (clone.sh checks what is there and changes only the hook)
             let notes_remote = normalize(config.artifacts(&self.paths)?)?;
             match driver.exec(
                 id,
@@ -282,9 +299,8 @@ impl Hub {
                 warnings,
             });
         }
-        // from reading its lock to recording it, one command on it at a time (a `repo drop`
-        // meanwhile would be undone)
-        let _busy = self.busy(id)?;
+        // on no site that answered: placed nowhere only if every site did
+        sites.all_answered(&format!("placing stew {id}"))?;
         let branch = self
             .branches(config, Duration::ZERO, &mut warnings)?
             .into_iter()
@@ -309,10 +325,10 @@ impl Hub {
         })
     }
 
-    /// Makes the stew's place on the site (or takes the one there), clones `notes/` (with
-    /// the lock hook) and the repos it lacks, records the placement and connects it to the
-    /// runtime (a failure to connect is a warning). A failure before the record takes what
-    /// was made off the site again. The caller holds the stew busy.
+    /// Makes the stew's place on the site, clones `notes/` (with the lock hook) and the
+    /// repos, and connects it to the runtime (a failure to connect is a warning). A place
+    /// that is there already is a placed stew: refused. A failure to clone takes the place
+    /// off the site again. The caller holds the stew busy and found it on no site.
     fn place(
         &self,
         id: &str,
@@ -322,17 +338,9 @@ impl Hub {
         clones: &[Checkout],
         warnings: &mut Vec<String>,
     ) -> Result<()> {
-        if let Some(on) = self.placed(id) {
-            return Err(fail!("stew {id} is already placed on {on}"));
-        }
         progress(&format!("{id}: placing it on {site}"));
-        // a place that is there already (made, never recorded: a daemon killed meanwhile)
-        // is taken as it is: what it lacks is cloned, nothing of it removed
-        let made = driver.create(id)?;
-        if !made {
-            progress(&format!(
-                "{id}: it is on {site} already, taking it as it is"
-            ));
+        if !driver.create(id)? {
+            return Err(fail!("stew {id} is on {site} already"));
         }
         let cloned = (|| -> Result<()> {
             let mut args = vec![notes_remote.to_string(), id.to_string(), LOCK.to_string()];
@@ -361,19 +369,11 @@ impl Hub {
         })();
         if let Err(e) = cloned {
             let mut msg = e.to_string();
-            if made && let Err(e2) = driver.remove(id) {
+            if let Err(e2) = driver.remove(id) {
                 msg.push_str(&format!("; removing what was made failed too: {e2}"));
             }
             return Err(fail!("{msg}"));
         }
-        self.save_state(|s| {
-            s.stews.insert(
-                id.to_string(),
-                Placed {
-                    site: site.to_string(),
-                },
-            );
-        })?;
         connect(driver, id, warnings);
         Ok(())
     }
@@ -461,9 +461,6 @@ impl Hub {
         }
         progress(&format!("{id}: taking it off {site}"));
         driver.remove(id)?;
-        self.save_state(|s| {
-            s.stews.remove(id);
-        })?;
         self.publish(config, true, &mut warnings);
         Ok(Reply::Done { warnings })
     }
@@ -504,7 +501,7 @@ impl Hub {
         id::check(id)?;
         check_dirs(&[name.to_string()])?;
         let mut warnings = Vec::new();
-        let Some(site) = self.placed(id) else {
+        let Some(site) = self.placed(config, id)? else {
             // as `up` from reading the lock to placing it: one at a time
             let _busy = self.busy(id)?;
             let mirror = self.mirror(config)?;
@@ -645,11 +642,8 @@ impl Hub {
 
     /// Where `stew attach` runs: an agent's address (`<id>/<name>`), or a name that only
     /// one placed stew's agents have.
-    pub fn attach(&self, agent: &str) -> Result<Reply> {
-        let ids: Vec<String> = {
-            let f = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            f.state.stews.keys().cloned().collect()
-        };
+    pub fn attach(&self, config: &Config, agent: &str) -> Result<Reply> {
+        let ids = self.sites(config).ids();
         let all = Hc.agents()?;
         let found: Vec<_> = ids
             .iter()
@@ -699,6 +693,71 @@ impl Hub {
             )?
         };
         Ok(launch_reply(l))
+    }
+}
+
+/// What each configured site lists: its stews, each with the site's word for it (bento
+/// `up` or `down`, host `up`), or why the site could not be asked.
+pub struct Sites(pub Vec<(String, Result<BTreeMap<String, String>>)>);
+
+impl Sites {
+    /// The site that lists `id`, and its word for it; an error when two do.
+    pub fn find(&self, id: &str) -> Result<Option<(&str, &str)>> {
+        let on: Vec<(&str, &str)> = self
+            .0
+            .iter()
+            .filter_map(|(name, listed)| {
+                let word = listed.as_ref().ok()?.get(id)?;
+                Some((name.as_str(), word.as_str()))
+            })
+            .collect();
+        match on.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(*one)),
+            many => Err(fail!(
+                "stew {id} has a place on each of {}: take it off all but one by hand",
+                many.iter()
+                    .map(|(n, _)| *n)
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            )),
+        }
+    }
+
+    /// Refuses `what` unless every site answered (it could otherwise place a stew twice).
+    pub fn all_answered(&self, what: &str) -> Result<()> {
+        let failed: Vec<String> = self
+            .0
+            .iter()
+            .filter_map(|(name, listed)| listed.as_ref().err().map(|e| format!("{name} ({e})")))
+            .collect();
+        if failed.is_empty() {
+            return Ok(());
+        }
+        Err(Error::Refused(format!(
+            "not {what}: site {} can't be asked what it has",
+            failed.join(", site ")
+        )))
+    }
+
+    /// The site a stew is placed on; none only when every site answered.
+    pub fn placed(&self, id: &str) -> Result<Option<String>> {
+        match self.find(id)? {
+            Some((on, _)) => Ok(Some(on.to_string())),
+            None => {
+                self.all_answered(&format!("sure where stew {id} is"))?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Every name the sites that answered list.
+    pub fn ids(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .filter_map(|(_, listed)| listed.as_ref().ok())
+            .flat_map(|l| l.keys().cloned())
+            .collect()
     }
 }
 

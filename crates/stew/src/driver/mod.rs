@@ -76,7 +76,7 @@ impl Output {
 
 pub trait Driver: Send + Sync {
     /// Makes the stew's place (bento: a cell, booting the box): true, or false when it is
-    /// there already.
+    /// there already (it is then placed, not to be made again).
     fn create(&self, id: &str) -> Result<bool>;
     /// Starts it (bento: boots the box) and makes sure it is there. Warnings.
     fn start(&self, id: &str) -> Result<Vec<String>>;
@@ -86,9 +86,9 @@ pub trait Driver: Send + Sync {
     fn stop(&self, id: &str) -> Result<Vec<String>>;
     /// Takes it off the site, everything in it.
     fn remove(&self, id: &str) -> Result<()>;
-    /// The stews the site has, each with the driver's word for its state (`up`), in one
-    /// call; an error means the site is unreachable. bento lists nothing while its box is
-    /// stopped.
+    /// The stews the site has (a place of the id: the stew is placed here), each with the
+    /// driver's word for its state, in one call, never starting anything; an error means the
+    /// site can't be asked. bento: `up`, or `down` while its box is stopped; host: `up`.
     fn stews(&self) -> Result<BTreeMap<String, String>>;
     /// The command line that runs `argv` in the root (for `exec`, and the client's own).
     fn launch(&self, id: &str, argv: &[String], opts: &ExecOpts) -> Result<Launch>;

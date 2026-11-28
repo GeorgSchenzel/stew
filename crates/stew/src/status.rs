@@ -1,16 +1,17 @@
 //! `status`: every stew of the model from the notes mirror (fetched when older than
-//! `FETCH_TTL`), with its placement from the hub's state, each placed one's word from its
-//! site (one call per site), its agents (one call to hc), and whether it is blocked (a
-//! `needs` that is not done). Done stews are listed for two weeks after their last commit,
-//! and while they are placed. `repo ls`: the repos stews have used, from their locks.
+//! `FETCH_TTL`), with where it is placed and the site's word for it from the sites (one
+//! call each), its agents (one call to hc), and whether it is blocked (a `needs` that is not
+//! done). Done stews are listed for two weeks after their last commit, and while they are
+//! placed. `repo ls`: the repos stews have used, from their locks.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::config::{Config, DriverKind};
+use crate::config::Config;
 use crate::daemon::{FETCH_TTL, Hub};
 use crate::driver;
 use crate::error::{Result, fail};
+use crate::id;
 use crate::notes::{last_line, parse_lock};
 use crate::proto::{Reply, Repo, Stew};
 use crate::runtime::Hc;
@@ -28,16 +29,25 @@ fn now() -> i64 {
 impl Hub {
     pub fn status(&self, config: &Config, one: Option<&str>) -> Result<Reply> {
         let mut warnings = Vec::new();
-        let placed: BTreeMap<String, String> = {
-            let f = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            f.state
-                .stews
-                .iter()
-                .map(|(id, p)| (id.clone(), p.site.clone()))
-                .collect()
-        };
+        let sites = self.sites(config);
+        for (name, listed) in &sites.0 {
+            if let Err(e) = listed {
+                warnings.push(format!("site {name}: {e}"));
+            }
+        }
+        let branches = self.branches(config, FETCH_TTL, &mut warnings)?;
+        // a place named like a stew whose branch the mirror lacks: said once
+        for (name, listed) in &sites.0 {
+            for id in listed.iter().flat_map(|l| l.keys()) {
+                if id::looks_like(id) && !branches.iter().any(|b| &b.id == id) {
+                    warnings.push(format!(
+                        "site {name}: {id} looks like a stew, but there is no branch stew/{id}"
+                    ));
+                }
+            }
+        }
         let mut stews = Vec::new();
-        for b in self.branches(config, FETCH_TTL, &mut warnings)? {
+        for b in branches {
             let meta = match b.meta() {
                 Ok(Some(m)) => m,
                 Ok(None) => continue,
@@ -51,10 +61,15 @@ impl Hub {
                 warnings.push(format!("stew/{}: {e}", b.id));
                 vec![]
             });
+            let at = sites.find(&b.id).unwrap_or_else(|e| {
+                warnings.push(e.to_string());
+                None
+            });
             stews.push(Stew {
                 last: log.as_deref().and_then(last_line),
                 log: log.filter(|_| one == Some(b.id.as_str())),
-                site: placed.get(&b.id).cloned(),
+                site: at.map(|(s, _)| s.to_string()),
+                live: at.map(|(_, w)| w.to_string()),
                 id: b.id,
                 state: meta.state,
                 title: meta.title,
@@ -65,17 +80,6 @@ impl Hub {
                 updated: b.updated,
                 ..Stew::default()
             });
-        }
-        // placed, but not on the mirror (yet): listed all the same
-        for (id, site) in &placed {
-            if !stews.iter().any(|s| &s.id == id) {
-                stews.push(Stew {
-                    id: id.clone(),
-                    state: "unknown".into(),
-                    site: Some(site.clone()),
-                    ..Stew::default()
-                });
-            }
         }
         let done: BTreeSet<String> = stews
             .iter()
@@ -102,33 +106,6 @@ impl Hub {
                 .retain(|s| s.state != "done" || s.site.is_some() || now - s.updated < DONE_LISTED),
         }
 
-        // each site with placed stews among these: one call
-        let sites: BTreeSet<String> = stews.iter().filter_map(|s| s.site.clone()).collect();
-        for site in sites {
-            let words = config.site(Some(&site)).map(|(_, cfg)| {
-                let d = driver::for_site(&cfg, &self.paths, &self.socket);
-                (cfg.driver, d.stews())
-            });
-            for s in stews.iter_mut().filter(|s| s.site.as_ref() == Some(&site)) {
-                s.live = Some(match &words {
-                    Ok((_, Ok(w))) => match w.get(&s.id) {
-                        Some(w) => w.clone(),
-                        // a stopped box lists no cells; one that lists others has none
-                        // of this stew
-                        None if w.is_empty() && matches!(&words, Ok((DriverKind::Bento, _))) => {
-                            "not running".into()
-                        }
-                        None => "missing".into(),
-                    },
-                    _ => "unreachable".into(),
-                });
-            }
-            match words {
-                Ok((_, Err(e))) => warnings.push(format!("site {site}: {e}")),
-                Err(e) => warnings.push(format!("site {site}: {e}")),
-                _ => {}
-            }
-        }
         if stews.iter().any(|s| s.live.as_deref() == Some("up")) {
             match Hc.agents() {
                 Ok(mut by) => {

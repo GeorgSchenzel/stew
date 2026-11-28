@@ -2,7 +2,8 @@
 
 Stews: pieces of work for coding agents. A stew is the branch `stew/<id>` of one notes
 repo; it is placed on a site (a cell of a bento box, or plain dirs on the host) or on none,
-and can always be rebuilt from its branch. The design is in the plan (`PLAN.md` of the
+and can always be rebuilt from its branch. It is placed on the site that has a place of its
+id (a cell, a dir): the hub asks the sites, it keeps no record. The design is in the plan (`PLAN.md` of the
 `stews-in-one-sandbox` forest, sections The stew, Agents and herdr).
 
 ## A stew
@@ -49,8 +50,8 @@ The hub) and knows its stew from its `notes/` branch.
 
 | Command | What |
 |---|---|
-| `new [repos…] [--title t] [--brief f] [--backlog] [--site s] [--start [--agent a] [--model m]]` | an id and its branch; placed unless `--backlog` (on `--site`, else the caller's own site, else the default); `--start` an agent on the brief; prints the id |
-| `up <id> [--site s]` | place it from its lock (a branch's head wins over the locked commit; a branch gone from its remote is cloned at the default, with a warning; a detached HEAD at its commit; a locked remote that can't be reached refuses, naming `stew repo drop`); placed already: started and reconnected; a place that is there but was never recorded is taken as it is once it is checked to be this stew's (notes/ a clone of its own of the notes remote on `stew/<id>`, each repo dir a clone of its own), what it lacks cloned |
+| `new [repos…] [--title t] [--brief f] [--backlog] [--site s] [--start [--agent a] [--model m]]` | an id and its branch; placed unless `--backlog` (on `--site`, else the caller's own site, else the default; refused while a site can't be asked); `--start` an agent on the brief; prints the id |
+| `up <id> [--site s]` | placed already (a site has its place): started, the notes hook set again (once notes/ is checked to be this stew's: a clone of its own of the notes remote on `stew/<id>`), reconnected; `--site` naming another site refuses. Else placed from its lock (a branch's head wins over the locked commit; a branch gone from its remote is cloned at the default, with a warning; a detached HEAD at its commit; a locked remote that can't be reached refuses, naming `stew repo drop`), refused while a site can't be asked |
 | `down <id> [--force]` | the pushed check, its machine forgotten by the hub's core, its agents and everything else in it stopped (bento: `cell stop`; on a host its hc core, and the processes still there are named), the site's sessions exported (refused only over its own), the check again, the last lock committed and pushed, then off its site; HOME is left alone |
 | `repo add [<id>] <repo>` | clone a repo into a placed stew (in a stew: its own) |
 | `repo drop [<id>] <repo> [--force]` | take a repo (its clone's name in the lock) out of a stew: placed, after that clone's pushed check, the clone removed (the next notes commit or `down` records the lock); not placed, a new lock on its branch through the hub's mirror |
@@ -76,17 +77,21 @@ without `--site` (`--backlog`, or placed on the caller's own site; `--start`, `-
 drop` without `--force`; `agent` for a stew placed on the caller's own site. Anything else
 (`down`, any `--force`, any `--site`, `export`, `skills`, `exec`, `enter`, `attach`) is
 refused as not available from a box. The caller's own site is the one the stew it names
-(its `notes/` branch, the caller's own word) is placed on, and it must be a sandbox (a
-box); `repo add` and `repo drop` from a box refuse a stew placed on a site that is not. So
+(its `notes/` branch, the caller's own word) is placed on, as the sites say (when they
+can't tell, refused), and it must be a sandbox (a box); `repo add` and `repo drop` from a box refuse a stew placed on a site that is not. So
 a box can't cause anything on a host site (`src/daemon.rs`: `box_may`, `Hub::box_call`).
 Known limit: bento's channels are global, so all boxes share the one box socket; with a
 second box, a box could name a stew of the other. One box is what exists.
 
 Every request carries the client's protocol version; any other is refused with a word to
-rebuild. The hub's state file (`~/.local/state/stew/state.json`)
-holds placements only; everything else is in git: its mirror of the notes repo
-(`~/.local/share/stew/artifacts.git`, fetched when status asks and it is older than 15 s),
-the transcripts checkout (`~/.local/share/stew/transcripts`).
+rebuild. The hub keeps no state of its own: a mirror of the notes repo
+(`~/.local/share/stew/artifacts.git`, fetched when status asks and it is older than 15 s)
+and the transcripts checkout (`~/.local/share/stew/transcripts`), both rebuildable from
+their remotes. Where a stew is placed, the sites say (`bento cell ls`, which lists a
+stopped box's cells too, as `down`; a host site's dirs), asked each time: a site that
+can't be asked is a warning in `status`, and `new` and `up` of a stew no site lists refuse
+naming it (it could be there); an id two sites list is an error naming both. An older
+hub's `~/.local/state/stew/state.json` is ignored (and left there).
 
 - `src/ops.rs`: new, up, down, add, agent, export; `src/status.rs`: status and repos;
   `src/show.rs`: how the CLI prints them; `src/notes.rs`: the stew's files.
@@ -94,7 +99,8 @@ the transcripts checkout (`~/.local/share/stew/transcripts`).
   named by its id (`bento cell create <box> <id> -e HC_SESSION=stew-<id> -e
   XDG_RUNTIME_DIR=/var/run/hc`), its root `/workspace/<id>`; stew never makes the box
   (`bento create <box>` first). `host`: plain dirs (`root:`, default `~/projects/stews`),
-  no cell, no URLs. Status asks each site once (`bento cell ls`).
+  no cell, no URLs. Status asks each site once (`bento cell ls`); its word for a stew is
+  bento's (`up`, `down` while the box is stopped), `up` for a host dir.
 - `src/scripts/`: what runs where a stew lives, through the driver's exec: `clone.sh`
   (notes with the hook, the clones), `lock.sh`, `inspect.sh` (the pushed check: fail-closed,
   never a ref or file changed, its fetched refs dropped even when stopped), `export.sh`.

@@ -23,7 +23,6 @@ use crate::error::{Error, Result, fail};
 use crate::mirror::{Branch, Mirror};
 use crate::paths::Paths;
 use crate::proto::{Call, Reply, Request, VERSION, send};
-use crate::state::StateFile;
 
 /// Which socket a connection came in on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +72,6 @@ pub struct Hub {
     mirror: Mutex<Option<Instant>>,
     /// Guards the transcripts checkout.
     pub transcripts: Mutex<()>,
-    pub state: Mutex<StateFile>,
     /// Stews a command is working on.
     busy: Mutex<BTreeSet<String>>,
 }
@@ -82,16 +80,14 @@ pub struct Hub {
 pub const FETCH_TTL: Duration = Duration::from_secs(15);
 
 impl Hub {
-    pub fn open(paths: Paths, socket: PathBuf) -> Result<Self> {
-        let state = StateFile::load(&paths.state_file())?;
-        Ok(Hub {
+    pub fn open(paths: Paths, socket: PathBuf) -> Self {
+        Hub {
             paths,
             socket,
             mirror: Mutex::new(None),
             transcripts: Mutex::new(()),
-            state: Mutex::new(state),
             busy: Mutex::new(BTreeSet::new()),
-        })
+        }
     }
 
     pub fn mirror_lock(&self) -> MutexGuard<'_, Option<Instant>> {
@@ -128,7 +124,8 @@ impl Hub {
     /// A call from a box as the hub runs it: on the list (`box_may`), and on the caller's
     /// own site where it places or starts something (made explicit in the call), never on a
     /// site that is no sandbox. The caller's `stew` is its own word: what it names must be
-    /// placed in a sandbox, so a box can't cause anything on a host site.
+    /// placed in a sandbox, so a box can't cause anything on a host site. Where a stew is
+    /// comes from the sites, asked once here; one that can't be told is refused.
     fn box_call(&self, config: &Config, call: Call, caller: Option<&str>) -> Result<Call> {
         let need = box_may(&call)
             .map_err(|w| Error::Refused(format!("{w} is not available from a box")))?;
@@ -142,7 +139,11 @@ impl Hub {
                 let (Call::RepoAdd { id, .. } | Call::RepoDrop { id, .. }) = &call else {
                     unreachable!("box_may")
                 };
-                match id.as_deref().or(caller).and_then(|i| self.placed(i)) {
+                let on = match id.as_deref().or(caller) {
+                    Some(i) => self.sites(config).placed(i)?,
+                    None => None,
+                };
+                match on {
                     Some(site) if !sandbox(&site) => Err(Error::Refused(format!(
                         "from a box, not on {site}: it is no sandbox"
                     ))),
@@ -150,15 +151,21 @@ impl Hub {
                 }
             }
             Need::OwnSite => {
-                let own = caller
-                    .and_then(|c| self.placed(c))
-                    .filter(|s| sandbox(s))
-                    .ok_or_else(|| {
-                        Error::Refused(
-                            "from a box, only on the caller's own site: run it in a stew placed in a box"
-                                .into(),
-                        )
-                    })?;
+                let sites = self.sites(config);
+                let only_own = || {
+                    Error::Refused(
+                        "from a box, only on the caller's own site: run it in a stew placed in a box"
+                            .into(),
+                    )
+                };
+                let own = match caller {
+                    Some(c) => sites.placed(c).map_err(|e| {
+                        Error::Refused(format!("the caller's own site can't be told: {e}"))
+                    })?,
+                    None => None,
+                }
+                .filter(|s| sandbox(s))
+                .ok_or_else(only_own)?;
                 let elsewhere = |id: &str, on: &str| {
                     Error::Refused(format!(
                         "stew {id} is placed on {on}: from a box, only on the caller's own site ({own})"
@@ -168,12 +175,12 @@ impl Hub {
                 match &mut call {
                     Call::New { site, .. } => *site = Some(own.clone()),
                     Call::Up { id, site } => {
-                        if let Some(on) = self.placed(id).filter(|on| on != &own) {
+                        if let Some(on) = sites.placed(id)?.filter(|on| on != &own) {
                             return Err(elsewhere(id, &on));
                         }
                         *site = Some(own.clone());
                     }
-                    Call::Agent { id, .. } => match self.placed(id) {
+                    Call::Agent { id, .. } => match sites.placed(id)? {
                         Some(on) if on == own => {}
                         Some(on) => return Err(elsewhere(id, &on)),
                         None => {
@@ -228,7 +235,7 @@ impl Hub {
             } => self.agent(config, &id, agent.as_deref(), model.as_deref(), &task),
             Call::Status { id } => self.status(config, id.as_deref()),
             Call::RepoLs => self.repos(config),
-            Call::Attach { agent } => self.attach(&agent),
+            Call::Attach { agent } => self.attach(config, &agent),
             Call::Where {
                 id,
                 argv,

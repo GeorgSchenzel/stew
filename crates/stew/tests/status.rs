@@ -1,6 +1,7 @@
 //! `status` and `repo ls` on scratch remotes: the board by state, placement, blocked, done
 //! stews older than two weeks hidden, old branches without `state:` ignored, one stew in
-//! full; one `bento cell ls` per site, against a stand-in bento.
+//! full; where a stew is placed comes from the sites (one `bento cell ls` per site, against
+//! a stand-in bento), and a site that can't be asked places nothing.
 
 mod common;
 
@@ -153,38 +154,78 @@ fn the_board() {
     assert_eq!(repos, format!("a  {}\n", a.display()));
 }
 
-/// Placed stews of a bento site: their state comes from one `cell ls` for the whole site.
+/// Where a stew is placed is what the sites list, one `cell ls` for a bento site: `up`, or
+/// `down` while its box is stopped. A place named like a stew without a branch is said once;
+/// an old state file is ignored. A site that can't be asked places nothing (status warns,
+/// `new` and `up` refuse naming it); a stew listed by two sites is an error naming both.
 #[test]
-fn one_cell_ls_per_site() {
+fn placement_is_what_the_sites_say() {
     let mut w = World::new("  b: {driver: bento, box: dev}\n");
     let bin = w.env.base.join("bin");
     let log = w.env.base.join("bento.log");
-    script(
-        &bin.join("bento"),
-        &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncase \"$1 $2\" in\n'cell ls') echo '[{{\"name\": \"up-one\", \"dir\": \"/workspace/up-one\", \"state\": \"up\"}}]' ;;\nesac\n",
-            log.display()
-        ),
-    );
-    w.path.push(bin);
+    let bento = |ls: &str, code: i32| {
+        script(
+            &bin.join("bento"),
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncase \"$1 $2\" in\n'cell ls') echo '{ls}' ;;\nesac\nexit {code}\n",
+                log.display()
+            ),
+        );
+    };
+    let cells = |state: &str| {
+        format!(
+            r#"[{{"name": "up-one", "dir": "/workspace/up-one", "state": "{state}"}}, {{"name": "lost-cat", "dir": "/workspace/lost-cat", "state": "{state}"}}, {{"name": "scratch", "dir": "/workspace/scratch", "state": "{state}"}}]"#
+        )
+    };
+    bento(&cells("up"), 0);
+    w.path.push(bin.clone());
     branch(&w, "up-one", "state: active\n", None, 0);
     branch(&w, "gone-two", "state: backlog\n", None, 0);
-    w.env.write(
+    // what an older hub recorded: not read, not removed
+    let old = w.env.write(
         ".local/state/stew/state.json",
-        "{\"stews\": {\"up-one\": {\"site\": \"b\"}, \"gone-two\": {\"site\": \"b\"}}}",
+        "{\"stews\": {\"gone-two\": {\"site\": \"b\"}}}",
     );
     w.start();
-    let v = json(&w, &["status", "--json"]);
+    let r = w.ok(&["status", "--json"]);
+    let v: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(find(&v, "up-one").unwrap()["site"], "b");
     assert_eq!(find(&v, "up-one").unwrap()["live"], "up");
-    // the box runs and lists other cells: this one is missing
-    assert_eq!(find(&v, "gone-two").unwrap()["live"], "missing");
-    let calls = fs::read_to_string(&log).unwrap();
-    assert_eq!(calls, "cell ls dev --json\n");
+    assert!(find(&v, "gone-two").unwrap()["site"].is_null());
+    assert!(find(&v, "lost-cat").is_none() && find(&v, "scratch").is_none());
+    assert_eq!(fs::read_to_string(&log).unwrap(), "cell ls dev --json\n");
+    let warned =
+        |r: &common::Run, what: &str| r.stderr.lines().filter(|l| l.contains(what)).count();
+    assert_eq!(warned(&r, "lost-cat looks like a stew"), 1, "{}", r.stderr);
+    assert_eq!(warned(&r, "scratch"), 0, "{}", r.stderr);
+    assert!(old.is_file());
 
-    // a stopped box lists no cells: not running
-    script(&w.env.base.join("bin/bento"), "#!/bin/sh\necho '[]'\n");
-    w.start();
+    // a stopped box still lists its cells
+    bento(&cells("down"), 0);
     let v = json(&w, &["status", "--json"]);
-    assert_eq!(find(&v, "up-one").unwrap()["live"], "not running");
-    assert_eq!(find(&v, "gone-two").unwrap()["live"], "not running");
+    assert_eq!(find(&v, "up-one").unwrap()["site"], "b");
+    assert_eq!(find(&v, "up-one").unwrap()["live"], "down");
+
+    // a site that can't be asked: nothing placed there as far as status knows, and nothing
+    // that would place a stew goes ahead
+    bento("", 125);
+    let r = w.ok(&["status", "--json"]);
+    let v: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert!(find(&v, "up-one").unwrap()["site"].is_null());
+    assert!(r.stderr.contains("site b: bento cell ls"), "{}", r.stderr);
+    for args in [&["up", "gone-two"][..], &["new", "--title", "x"]] {
+        let r = w.stew(args);
+        assert_eq!(r.code, 2, "{args:?}: {}", r.stderr);
+        assert!(r.stderr.contains("site b ("), "{args:?}: {}", r.stderr);
+    }
+    assert!(!w.stews.join("gone-two").exists());
+
+    // listed by two sites: an error naming both
+    bento(&cells("up"), 0);
+    fs::create_dir_all(w.stews.join("up-one")).unwrap();
+    let r = w.stew(&["up", "up-one"]);
+    assert_ne!(r.code, 0);
+    assert!(r.stderr.contains("each of b and t"), "{}", r.stderr);
+    let r = w.ok(&["status"]);
+    assert!(r.stderr.contains("each of b and t"), "{}", r.stderr);
 }

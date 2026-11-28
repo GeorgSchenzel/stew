@@ -11,7 +11,7 @@ pub struct Paths {
     pub home: PathBuf,
     /// `~/.config/stew`: config.yaml.
     pub config: PathBuf,
-    /// `~/.local/state/stew`: the daemon's state file and its sockets.
+    /// `~/.local/state/stew`: the daemon's sockets.
     pub state: PathBuf,
     /// `~/.local/share/stew`: the notes mirror, the transcripts, the skills dir.
     pub data: PathBuf,
@@ -46,10 +46,6 @@ impl Paths {
 
     pub fn config_file(&self) -> PathBuf {
         self.config.join("config.yaml")
-    }
-
-    pub fn state_file(&self) -> PathBuf {
-        self.state.join("state.json")
     }
 
     pub fn mirror(&self) -> PathBuf {

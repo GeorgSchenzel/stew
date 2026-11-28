@@ -1,6 +1,7 @@
 //! A bento site against a stand-in bento whose cells are dirs: `new` makes a cell and
 //! clones in it, status asks the site once, a box's `new` lands on its own site, `down` checks as in a box (no local path
-//! survives) and removes the cell, the export runs outside every cell.
+//! survives) and removes the cell, a stopped box's cells are still placed (`down`), the
+//! export runs outside every cell and never boots the box.
 
 mod common;
 
@@ -9,13 +10,16 @@ use std::fs;
 use common::{World, script};
 
 /// `bento` as stew's driver uses it, cells as dirs in `<its dir>/workspace`: `cell create`,
-/// `rm`, `ls` (every dir up), `ports` (none), `start`, and `exec` (in the cell's dir, or the
-/// workspace; `-w` mapped), each call logged.
+/// `rm`, `ls` (every dir, `up`, or `down` while the file `stopped` is there), `ports` (none),
+/// `start`, and `exec` (in the cell's dir, or the workspace; `-w` mapped; a stopped box with
+/// `--no-start` is 122, without it booted), each call logged.
 const BENTO: &str = r#"#!/bin/sh
 d=$(cd "$(dirname "$0")" && pwd)
 printf '%s\n' "$*" >>"$d/log"
 ws=$d/workspace
 mkdir -p "$ws"
+state=up
+[ -f "$d/stopped" ] && state=down
 case $1 in
 cell)
 	case $2 in
@@ -27,7 +31,7 @@ cell)
 		for c in "$ws"/*/; do
 			[ -d "$c" ] || continue
 			n=$(basename "$c")
-			printf '%s{"name": "%s", "dir": "/workspace/%s", "state": "up"}' "$sep" "$n" "$n"
+			printf '%s{"name": "%s", "dir": "/workspace/%s", "state": "%s"}' "$sep" "$n" "$n" "$state"
 			sep=,
 		done
 		printf ']\n'
@@ -36,12 +40,16 @@ cell)
 	stop) ;;
 	esac
 	;;
-start) ;;
+start) rm -f "$d/stopped" ;;
 exec)
 	shift 2
 	dir=$ws
 	while [ $# -gt 0 ]; do
 		case $1 in
+		--no-start)
+			[ "$state" = up ] || exit 122
+			shift
+			;;
 		--cell)
 			dir=$ws/$2
 			export HC_SESSION=stew-$2
@@ -55,6 +63,7 @@ exec)
 		*) shift ;;
 		esac
 	done
+	rm -f "$d/stopped"
 	cd "$dir" && exec "$@"
 	;;
 *) exit 125 ;;
@@ -81,11 +90,12 @@ fn a_box_site() {
     let c = calls();
     assert!(
         c.starts_with(&format!(
-            "cell create dev {id} -e HC_SESSION=stew-{id} -e XDG_RUNTIME_DIR=/var/run/hc\nexec dev --cell {id} -- sh -c "
+            "cell ls dev --json\ncell create dev {id} -e HC_SESSION=stew-{id} -e XDG_RUNTIME_DIR=/var/run/hc\nexec dev --cell {id} -- sh -c "
         )),
         "{c}"
     );
     assert_eq!(w.placed()[&id]["site"], "b");
+    calls();
 
     // status: one `cell ls` for the site
     let v: serde_json::Value = serde_json::from_str(&w.ok(&["status", "--json"]).stdout).unwrap();
@@ -129,20 +139,27 @@ fn a_box_site() {
     assert!(c.ends_with(&format!("cell rm dev {id} --force\n")), "{c}");
     assert!(w.placed().get(&id).is_none());
 
-    // a cell made but never recorded: `up` takes it
+    // placed again; the box stopped: still placed there, `down`, and `up` boots it
     w.ok(&["up", &id, "--site", "b"]);
-    w.env
-        .write(".local/state/stew/state.json", "{\"stews\": {}}");
-    w.start();
-    fs::remove_dir_all(cell.join("a")).unwrap();
+    fs::write(bin.join("stopped"), "").unwrap();
+    assert_eq!(w.placed()[&id]["live"], "down");
+    let r = w.stew(&["up", &id, "--site", "t"]);
+    assert_ne!(r.code, 0);
+    assert!(r.stderr.contains("is placed on b"), "{}", r.stderr);
     calls();
-    let r = w.ok(&["up", &id, "--site", "b"]);
-    assert!(r.stderr.contains("taking it as it is"), "{}", r.stderr);
-    assert!(cell.join("a/README").is_file());
-    assert_eq!(w.placed()[&id]["site"], "b");
-    assert!(!calls().contains("cell rm"));
+    w.ok(&["up", &id]);
+    let c = calls();
+    assert!(
+        c.starts_with("cell ls dev --json\nstart dev\ncell ls dev --json\n"),
+        "{c}"
+    );
+    assert_eq!(w.placed()[&id]["live"], "up");
 
-    // the hourly export never boots a box
+    // the hourly export never boots a box: a stopped one is skipped
     w.ok(&["export"]);
     assert!(calls().contains("exec dev --no-start -w /workspace -- sh -c "));
+    fs::write(bin.join("stopped"), "").unwrap();
+    let r = w.ok(&["export"]);
+    assert!(r.stdout.contains("b: not running, skipped"), "{}", r.stdout);
+    assert!(bin.join("stopped").exists());
 }

@@ -40,6 +40,14 @@ pub fn check(id: &str) -> Result<()> {
     }
 }
 
+/// Whether a name has the shape of the ids `new_id` makes: two words of 3 to 8 lowercase
+/// letters joined by a dash.
+pub fn looks_like(name: &str) -> bool {
+    let word = |w: &str| (3..=8).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_lowercase());
+    name.split_once('-')
+        .is_some_and(|(a, b)| word(a) && word(b))
+}
+
 pub fn random_bytes(n: usize) -> Result<Vec<u8>> {
     let mut buf = vec![0; n];
     File::open("/dev/urandom")
@@ -95,6 +103,16 @@ mod tests {
             check(&id).unwrap();
             let (a, b) = id.split_once('-').unwrap();
             assert!(WORDS.split_whitespace().any(|w| w == a) && !b.contains('-'));
+            assert!(looks_like(&id));
+        }
+        for not in [
+            "brisk",
+            "brisk-otter-x",
+            "a-otter",
+            "brisk-0tter",
+            "verylongword-otter",
+        ] {
+            assert!(!looks_like(not), "{not}");
         }
         assert_ne!(new_id().unwrap(), new_id().unwrap());
         for bad in [

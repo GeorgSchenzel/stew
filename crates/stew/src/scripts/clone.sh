@@ -3,11 +3,11 @@
 # notes/ is a single-branch clone of stew/<id> with stew's pre-commit hook (<hook>: the lock
 # script) in its own git dir, set in its own config (core.hooksPath), never in its tree.
 # Each repo is cloned on <branch> (empty: the remote's default), and with no branch its
-# HEAD is detached at <commit> when there is one. What is there already (a place that was
-# made but never recorded) is left as it is and the hook set again, once it is checked to be
-# this stew's: notes/ a clone of its own (not inside another repo) of <notes remote> on
-# stew/<id>, each repo dir a clone of its own; anything else refuses (exit 3) before
-# anything is changed. Warnings are `W <message>` lines.
+# HEAD is detached at <commit> when there is one. What is there already (`up` of a placed
+# stew sets the hook again) is left as it is, once it is checked to be this stew's: notes/ a
+# clone of its own (not inside another repo) of <notes remote> on stew/<id>, each repo dir a
+# clone of its own; anything else refuses (exit 3) before anything is changed. Warnings are
+# `W <message>` lines.
 set -eu
 # git takes these from the environment over the repo it is in
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE GIT_CEILING_DIRECTORIES
