@@ -19,6 +19,9 @@ use crate::state::Placed;
 use crate::transcripts::{self, Exported, Transcripts};
 use crate::url::{looks_like_url, normalize, owner_name, repo_name};
 
+/// How long `add`'s clone may take.
+const ADD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
 /// How long stopping a stew's own runtime core may take at `down`.
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -439,8 +442,19 @@ impl Hub {
         check_dirs(std::slice::from_ref(&dir))?;
         let _busy = self.busy(id)?;
         progress(&format!("{id}: cloning {dir}"));
-        let argv = ["git", "clone", "-q", "--", &remote, &dir].map(String::from);
-        let out = driver.exec(id, &argv, None, None, false, None)?;
+        // never a prompt, never forever
+        let argv = [
+            "env",
+            "GIT_TERMINAL_PROMPT=0",
+            "git",
+            "clone",
+            "-q",
+            "--",
+            &remote,
+            &dir,
+        ]
+        .map(String::from);
+        let out = driver.exec(id, &argv, None, None, false, Some(ADD_TIMEOUT))?;
         if !out.ok() {
             return Err(fail!("cloning {remote} into {id} failed: {}", out.reason()));
         }

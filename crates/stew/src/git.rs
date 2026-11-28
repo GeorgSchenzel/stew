@@ -1,13 +1,18 @@
 //! Git on the hub, hook-free: no hooks, no fsmonitor, never a prompt (a credential problem
-//! fails instead of hanging the daemon). The hub's own repos only (the artifacts mirror,
-//! the transcripts) and `ls-remote`; git in clones runs in the box.
+//! fails instead of hanging the daemon), never longer than `TIMEOUT` (a remote that hangs
+//! fails instead of holding status, `new` and `up`). The hub's own repos only (the notes
+//! mirror, the transcripts, the skills) and `ls-remote`; git in clones runs in the box.
 
 use std::ffi::OsStr;
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::time::Duration;
 
+use crate::driver::run_command;
 use crate::error::{Result, fail};
+
+/// The longest any git call at the hub may take.
+pub const TIMEOUT: Duration = Duration::from_secs(120);
 
 fn command<I, S>(dir: &Path, args: I) -> (Command, String)
 where
@@ -23,8 +28,7 @@ where
             "-c",
             "core.fsmonitor=false",
         ])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null());
+        .env("GIT_TERMINAL_PROMPT", "0");
     let mut shown = String::from("git");
     for a in args {
         shown.push(' ');
@@ -47,27 +51,13 @@ where
     S: AsRef<OsStr>,
 {
     let (mut cmd, shown) = command(dir, args);
-    cmd.envs(env.iter().copied())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if input.is_some() {
-        cmd.stdin(Stdio::piped());
-    }
-    let mut child = cmd.spawn().map_err(|e| fail!("cannot run git: {e}"))?;
-    let out = std::thread::scope(|s| {
-        if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
-            // a writer thread, so a large input can't deadlock against a full stdout pipe
-            s.spawn(move || {
-                let _ = stdin.write_all(data);
-            });
-        }
-        child.wait_with_output()
-    })
-    .map_err(|e| fail!("cannot run git: {e}"))?;
-    if out.status.success() {
-        Ok(out.stdout)
+    cmd.envs(env.iter().copied());
+    let (code, out, err) =
+        run_command(cmd, input, Some(TIMEOUT)).map_err(|e| fail!("{shown} failed: {e}"))?;
+    if code == 0 {
+        Ok(out)
     } else {
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stderr = String::from_utf8_lossy(&err);
         Err(fail!("{shown} failed: {}", stderr.trim()))
     }
 }
@@ -88,9 +78,6 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let (mut cmd, _) = command(dir, args);
-    cmd.stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    let (cmd, _) = command(dir, args);
+    run_command(cmd, None, Some(TIMEOUT)).is_ok_and(|(code, _, _)| code == 0)
 }
