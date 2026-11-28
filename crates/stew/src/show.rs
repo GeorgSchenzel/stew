@@ -196,7 +196,7 @@ mod tests {
             state: "done".into(),
             title: Some("Old".into()),
             site: Some("desktop".into()),
-            live: Some("not running".into()),
+            live: Some("down".into()),
             ..Stew::default()
         };
         let odd = Stew {
@@ -206,7 +206,7 @@ mod tests {
         };
         assert_eq!(
             board(&[c.clone(), b, a.clone(), odd]),
-            "active\n  brisk-otter  Port forwarding  [desktop up]  [blocked: calm-fox]  [claude-1 working]\n    Forward websockets.\n    repos: app@feat, lib@abcdef01\n    - 2026-11-28 ws works\nbacklog\n  calm-fox\ndone\n  old-yak  Old  [desktop not running, done: stew down old-yak]\nparked\n  odd-elk\n"
+            "active\n  brisk-otter  Port forwarding  [desktop up]  [blocked: calm-fox]  [claude-1 working]\n    Forward websockets.\n    repos: app@feat, lib@abcdef01\n    - 2026-11-28 ws works\nbacklog\n  calm-fox\ndone\n  old-yak  Old  [desktop down, done: stew down old-yak]\nparked\n  odd-elk\n"
         );
         let full = full(&Stew {
             log: Some("- a\n- b\n".into()),
