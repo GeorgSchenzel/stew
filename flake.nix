@@ -119,14 +119,15 @@
             assert builtins.length module.config.home.packages == 2;
             assert has "${self.packages.${system}.stew}/bin/stew daemon";
             assert has "${self.packages.${system}.herdr-core}/bin/herdr-core serve";
-            assert has "${self.packages.${system}.stew}/bin/stew export --all";
+            assert has "${self.packages.${system}.stew}/bin/stew export";
             assert has "${self.packages.${system}.stew}/bin/stew skills";
             assert units.timers.stew-hourly.Timer.OnCalendar == "hourly";
-            # one core: hc's default session, nowhere a session of stew's own
+            # the hub's core is hc's default session: no unit sets one
             assert lib.assertMsg (!lib.hasInfix "HC_SESSION" plain) "a unit sets HC_SESSION";
-            assert bento.channels.stew.socket == "/run/user/1000/stew/box.sock";
+            assert bento.channels.stew.socket == "~/.local/state/stew/stew.sock";
+            assert units.sockets.stew.Socket.ListenStream == "%S/stew/stew.sock";
             assert bento.env == { STEW_HUB = "unix:/run/bento/stew.sock"; };
-            assert lib.hasSuffix "#stew-box" bento.tools.stew;
+            assert lib.hasSuffix "#stew" bento.tools.stew;
             assert lib.hasSuffix "#herdr-core" bento.tools.hc;
             # copied at each boot, never mounted
             assert !(bento ? files);

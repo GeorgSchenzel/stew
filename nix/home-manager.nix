@@ -1,6 +1,6 @@
-# services.stew on home-manager: stew (the host CLI, the in-box client in libexec), hc, and
-# the hub's units (./units.nix): the socket-activated daemon, the always-on hc core, and the
-# hourly timer (sessions export to the transcripts repo, the skills dir). The
+# services.stew on home-manager: stew (the daemon and the CLI), hc, and the hub's units
+# (./units.nix): the daemon on its socket, the always-on hc core, and the hourly timer
+# (sessions export to the transcripts repo, the skills dir). The
 # packages default to this flake's and nixpkgs'; the units use their store paths, never a
 # profile, so what host stews' agents may run is `agentPackages` (and `extraPackages`).
 # `hostSkills.enable` (off by default) links the stew skill and hc's stub, from the package,
@@ -8,9 +8,10 @@
 # herdr-app `stews` panel and the `stews` layout that shows it (../herdr) into herdr-app's
 # config dir, file by file (the dirs stay herdr-app's).
 # With bento's module (`programs.bento`) imported, `bento.enable` (off by default) adds
-# stew's parts to bento's global config: the `stew` channel to the stews' socket, the in-box client and hc as box
-# tools (pinned to this flake's rev), the skills dir in both agents' skills dirs, and
-# `STEW_HUB`. No `HC_SESSION`: every hc, in boxes and at the hub, uses hc's default session.
+# stew's parts to bento's global config: the `stew` channel to the hub's socket, stew and
+# hc as box tools (pinned to this flake's rev), the skills dir in both agents' skills dirs,
+# and `STEW_HUB`. Each stew's cell gets its own `HC_SESSION` from stew; the hub's core is
+# hc's default session.
 self: systems:
 {
   config,
@@ -26,12 +27,12 @@ let
 in
 {
   options.services.stew = {
-    enable = lib.mkEnableOption "stew's hub: the socket-activated daemon, the hc core and the hourly timer";
+    enable = lib.mkEnableOption "stew's hub: the daemon on its socket, the hc core and the hourly timer";
     package = lib.mkOption {
       type = lib.types.package;
       default = self.packages.${system}.stew;
       defaultText = lib.literalExpression "stew.packages.\${system}.stew";
-      description = "The stew package (host CLI and daemon, the in-box client in libexec).";
+      description = "The stew package (the daemon and the CLI).";
     };
     hcPackage = lib.mkOption {
       type = lib.types.package;
@@ -90,7 +91,7 @@ in
       `~/.claude/skills/` and `~/.config/opencode/skills/` from the stew package
       (`share/stew/skills`), store paths only. Independent of `enable`'';
     herdr.enable = lib.mkEnableOption ''
-      herdr-app's `stews` panel (`mods/stews`, every stew with its agents, start and stop)
+      herdr-app's `stews` panel (`mods/stews`, every stew with its agents)
       and the `stews` layout (Herdr's main layout with the panel in place of spaces and
       agents), linked into `~/.config/herdr-app/`; switch to it once with
       `herdr-app do layout.switch '{"name":"stews"}'`. Independent of `enable`'';
@@ -106,31 +107,25 @@ in
     bento = {
       enable = lib.mkEnableOption ''
         stew's parts of bento's global config (`programs.bento.settings`): the `stew` channel,
-        the in-box client and hc as tools, the skills dir, `STEW_HUB` (every cell of a box gets
-        them). Off by default: bento must be able to fetch and build `flake` (a tool it can't
+        stew and hc as tools, the skills dir, `STEW_HUB` (every cell of a box gets them). Off by default: bento must be able to fetch and build `flake` (a tool it can't
         build fails the box's boot)'';
       flake = lib.mkOption {
         type = lib.types.str;
         default = "github:GeorgSchenzel/stew/${self.rev or "master"}";
         defaultText = lib.literalExpression ''"github:GeorgSchenzel/stew/''${stew.rev}"'';
         description = ''
-          The flake bento builds the box tools from (`#stew-box`, installed as `stew`, and
-          `#herdr-core`, hc), pinned: by default this flake's own rev.
+          The flake bento builds the box tools from (`#stew` and `#herdr-core`, hc), pinned: by
+          default this flake's own rev.
         '';
       };
       hubSocket = lib.mkOption {
         type = lib.types.str;
-        default = "/run/user/1000/stew/box.sock";
+        default = "~/.local/state/stew/stew.sock";
         description = ''
-          The `stew` channel's host socket: `stew.socket`'s second socket, `%t/stew/box.sock`
-          (bento's config has no `%t`: the user's runtime dir, by uid).
+          The `stew` channel's host socket: the hub's, `stew.socket`'s `%S/stew/stew.sock`
+          (bento expands `~`; set this when `XDG_STATE_HOME` is not `~/.local/state`).
         '';
       };
-    };
-    idleExit = lib.mkOption {
-      type = lib.types.nullOr lib.types.ints.positive;
-      default = null;
-      description = "Seconds without a request after which the daemon exits; null: it stays up.";
     };
   };
 
@@ -189,7 +184,6 @@ in
             # the git the user's config is written for (helpers by store path)
             git = config.programs.git.package or pkgs.git;
             packages = cfg.agentPackages ++ cfg.extraPackages;
-            inherit (cfg) idleExit;
           }
         );
       })
@@ -204,7 +198,7 @@ in
           {
             channels.stew.socket = cfg.bento.hubSocket;
             tools = {
-              stew = "${cfg.bento.flake}#stew-box";
+              stew = "${cfg.bento.flake}#stew";
               hc = "${cfg.bento.flake}#herdr-core";
             };
             # one dir (the hub assembles it, `stew skills`), copied into both agents' dirs at

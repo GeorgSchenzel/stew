@@ -1,5 +1,5 @@
-# The hub's user units, as home-manager's `systemd.user` attrsets: the socket-activated
-# daemon (`stew.socket`, `stew.service`), the hub's always-on hc core (`stew-hc.service`),
+# The hub's user units, as home-manager's `systemd.user` attrsets: the daemon on its one
+# socket (`stew.socket`, `stew.service`), the hub's always-on hc core (`stew-hc.service`),
 # and the hourly timer (`stew-hourly.timer`: sessions export, the skills dir).
 # Everything comes from store paths (never a profile): ExecStart names the packages, and
 # PATH is built from them. Every unit's PATH reaches `stew` (hc's vias run `stew exec` by
@@ -13,7 +13,6 @@
   hc,
   git ? pkgs.git,
   packages ? [ ],
-  idleExit ? null,
 }:
 let
   path = lib.makeBinPath (
@@ -36,15 +35,12 @@ let
   ];
 in
 {
+  # one socket for the host CLI and the stews (the bento channel's host end, host stews'
+  # `STEW_HUB`), in the state dir: a path without the uid, so bento's config can name it
   sockets.stew = {
-    Unit.Description = "stew hub sockets (the host CLI's, the stews')";
+    Unit.Description = "stew hub socket";
     Socket = {
-      # in this order: the daemon takes fd 3 as the CLI's, fd 4 as the stews' (`STEW_HUB`,
-      # the bento channel's host socket), where every request must name its stew
-      ListenStream = [
-        "%t/stew/stew.sock"
-        "%t/stew/box.sock"
-      ];
+      ListenStream = "%S/stew/stew.sock";
       SocketMode = "0600";
       DirectoryMode = "0700";
     };
@@ -57,15 +53,12 @@ in
       Requires = [ "stew.socket" ];
       After = [ "stew.socket" ];
     };
-    # always on from login (and socket-activated, so a call before that starts it too); an
-    # idle exit only with `idleExit` set. What the daemon starts outlives it: a box's VM
-    # (bento detaches it from the session, not from this unit's cgroup) and a host stew's
-    # hc core. With the default control-group, an exit or a restart (as at a switch)
-    # killed every box it had started.
+    # always on from login (and socket-activated, so a call before that starts it too).
+    # What the daemon starts outlives it: a box's VM (bento detaches it from the session,
+    # not from this unit's cgroup) and a host stew's hc core. With the default
+    # control-group, a restart (as at a switch) killed every box it had started.
     Service = {
-      ExecStart =
-        "${lib.getExe stew} daemon"
-        + lib.optionalString (idleExit != null) " --idle-exit ${toString idleExit}";
+      ExecStart = "${lib.getExe stew} daemon";
       Environment = env;
       KillMode = "process";
       Restart = "on-failure";
@@ -74,8 +67,8 @@ in
   };
 
   # the hub's hc core, hc's default session (the one herdr-app and plain `hc` use): always
-  # on, its own unit, so the daemon can exit when idle while the core and the agents'
-  # terminals stay up. `serve` exits 0 at once while another core of the session holds its
+  # on, its own unit, so a restart of the daemon leaves the core and the agents' terminals
+  # up. `serve` exits 0 at once while another core of the session holds its
   # lock (herdr-app or a shell started it first): retry every 10 s, never give up.
   services.stew-hc = {
     Unit = {
@@ -91,10 +84,10 @@ in
     Install.WantedBy = [ "default.target" ];
   };
 
-  # hourly: every running stew's sessions into the transcripts repo (committed and pushed
-  # daily; `stop` and `remove` export and push themselves), then the skills dir boxes see
-  # (the artifacts repo's `main:skills/`). Both are daemon calls (socket-activated); a
-  # failed export doesn't skip the skills (`-`).
+  # hourly: every site's sessions into the transcripts repo (committed and pushed daily;
+  # `down` exports and pushes itself), then the skills dir boxes see (stew's own skills and
+  # those of the `skills:` repo). Both are daemon calls; a failed export doesn't skip the
+  # skills (`-`).
   services.stew-hourly = {
     Unit = {
       Description = "stew hourly: export sessions to the transcripts repo, assemble the skills dir";
@@ -104,7 +97,7 @@ in
     Service = {
       Type = "oneshot";
       ExecStart = [
-        "-${lib.getExe stew} export --all"
+        "-${lib.getExe stew} export"
         "${lib.getExe stew} skills"
       ];
       Environment = env;
