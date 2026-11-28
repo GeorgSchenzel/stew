@@ -1,23 +1,19 @@
-# stew's look at a stew root (the cwd), run where the stew lives through the driver's exec:
-#   sh -c "$script" stew <mode> <local-remotes>
-# mode: `ls` (what is there) or `check` (also: is everything pushed?).
+# stew's pushed check of a stew root (the cwd), run where the stew lives through the
+# driver's exec:
+#   sh -c "$script" stew <local-remotes>
 # local-remotes: `outside` (a remote that is a local path outside the root survives a
-# remove: the host driver) or `none` (no local path survives: a box).
+# `down`: the host driver) or `none` (no local path survives: a box).
 #
 # Output, one item per line:
-#   R <dir>\t<remote url>\t<branch>\t<its default>\t<HEAD commit>   a clone (the snapshot);
-#                                                   its remote is origin, else its only one
-#   Y <line>   notes/stew.yaml        N <line>   notes/README.md
-#   F <where>: <what>   something a remove would lose (check)
+#   F <where>: <what>   something a `down` would lose
 #   W <message>
-#   DONE       the last line; without it the look failed
+#   DONE       the last line; without it the check failed
 # Fail-closed: anything this can't verify is an F line. The check changes no ref, no
 # index and no file of the repos it looks at (its fetch writes only into its own
-# namespace, removed again).
+# namespace, removed again, also when the check is stopped).
 
 set -u
-mode=$1
-local_remotes=$2
+local_remotes=$1
 root=$(pwd -P) || exit 1
 tab=$(printf '\t')
 nl='
@@ -25,22 +21,12 @@ nl='
 # git takes these from the environment over the repo it is in
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE GIT_CEILING_DIRECTORIES
 export GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 LC_ALL=C
-if [ "$mode" = check ]; then
-	# never a prompt, never a fetch that hangs: a stalled connection fails (and then counts
-	# for nothing: fail-closed)
-	export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
-	export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
-fi
+# never a prompt, never a fetch that hangs: a stalled connection fails (and then counts for
+# nothing: fail-closed)
+export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
 
 g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.quotePath=true "$@"; }
-
-# file content, each line prefixed
-dump() {
-	[ -f "$2" ] || return 0
-	while IFS= read -r line || [ -n "$line" ]; do
-		printf '%s %s\n' "$1" "$line"
-	done <"$2"
-}
 
 # up to 5 lines of $2 as F lines under the heading $1
 findings() {
@@ -106,9 +92,10 @@ survives() {
 }
 
 # Where the check fetches the remotes' heads and tags: a namespace of its own, removed
-# again. The fetch never writes any other ref: explicit refspecs (the repo's own fetch
-# refspecs, mirror or forced ones, are not used), no tags, no prune, no FETCH_HEAD, no
-# opportunistic tracking-ref updates, no submodules, no gc.
+# again (a run that was stopped leaves it to the next; its trap removes it at once). The
+# fetch never writes any other ref: explicit refspecs (the repo's own fetch refspecs,
+# mirror or forced ones, are not used), no tags, no prune, no FETCH_HEAD, no opportunistic
+# tracking-ref updates, no submodules, no gc.
 NS=refs/stew-pushed-check
 
 drop_ns() {
@@ -125,6 +112,9 @@ check_refs() {
 		return 0
 	}
 	drop_ns 2>/dev/null
+	# stopped (the hub's timeout): the namespace goes before this subshell does
+	trap 'drop_ns 2>/dev/null' EXIT
+	trap 'exit 143' HUP INT TERM
 	nots=""
 	rtags=""
 	counted=0
@@ -144,15 +134,16 @@ check_refs() {
 			printf 'W %s: cannot fetch %s: %s\n' "$label" "$rem" "${out%%"$nl"*}"
 			continue
 		fi
-		if ! out=$(G ls-remote "$rem" 2>&1); then
-			printf 'W %s: cannot list %s: %s\n' "$label" "$rem" "${out%%"$nl"*}"
+		# what the remote has: what was just fetched of it
+		if ! out=$(G for-each-ref --format='%(objectname) %(refname)' "$NS/$i/" 2>&1); then
+			printf 'W %s: cannot list what %s has: %s\n' "$label" "$rem" "${out%%"$nl"*}"
 			continue
 		fi
 		counted=$((counted + 1))
-		while IFS="$tab" read -r sha ref; do
+		while read -r sha ref; do
 			[ -n "$sha" ] || continue
 			nots="$nots^$sha$nl"
-			case $ref in refs/tags/*) rtags="$rtags$sha $ref$nl" ;; esac
+			case $ref in "$NS/$i/tags/"*) rtags="$rtags$sha refs/tags/${ref#"$NS/$i/tags/"}$nl" ;; esac
 		done <<EOF
 $out
 EOF
@@ -197,12 +188,10 @@ EOF
 			;;
 		esac
 	done
-	drop_ns 2>/dev/null
 	return 0
 }
 
-# A worktree that exists: its files, an operation in progress (in its own git dir), and
-# repos inside it that it ignores (their commits are not ignored files).
+# A worktree that exists: its files and an operation in progress (in its own git dir).
 check_tree() {
 	w=$1
 	where=$2
@@ -233,17 +222,6 @@ check_tree() {
 $files
 EOF
 	[ -n "$hidden" ] && findings "$where: files marked assume-unchanged or skip-worktree (status can't see their changes)" "$hidden"
-	ign=$(g -C "$w" ls-files --others --ignored --exclude-standard --directory 2>&1) || {
-		findings "$where: cannot list ignored files" "$ign"
-		return 0
-	}
-	printf '%s\n' "$ign" | while IFS= read -r e; do
-		case $e in */) ;; *) continue ;; esac
-		find "$w/$e" -name .git 2>/dev/null | while IFS= read -r dotgit; do
-			nested=${dotgit%/.git}
-			check_repo "$nested" "$where/${nested#"$w"/}"
-		done
-	done
 	return 0
 }
 
@@ -380,29 +358,10 @@ EOF
 for d in * .[!.]* ..?*; do
 	[ -e "$d" ] || [ -L "$d" ] || continue # an unmatched glob
 	[ -L "$d" ] && continue                # a symlink: removing it loses nothing of its own
-	if [ "$d" = notes ]; then
-		continue
-	fi
+	[ "$d" = notes ] && continue
 	if [ -d "$d" ] && [ -e "$d/.git" ]; then
-		# its remote: origin, else the only one it has
-		rem=origin
-		url=$(g -C "$d" remote get-url origin 2>/dev/null) || url=""
-		if [ -z "$url" ]; then
-			rems=$(g -C "$d" remote 2>/dev/null) || rems=""
-			case $rems in
-			*"$nl"* | "") ;;
-			*)
-				rem=$rems
-				url=$(g -C "$d" remote get-url "$rem" 2>/dev/null) || url=""
-				;;
-			esac
-		fi
-		br=$(g -C "$d" symbolic-ref -q --short HEAD 2>/dev/null) || br=""
-		def=$(g -C "$d" symbolic-ref -q --short "refs/remotes/$rem/HEAD" 2>/dev/null) || def=""
-		head=$(g -C "$d" rev-parse -q --verify HEAD 2>/dev/null) || head=""
-		printf 'R %s\t%s\t%s\t%s\t%s\n' "$d" "$url" "$br" "${def#"$rem"/}" "$head"
-		[ "$mode" = check ] && check_repo "$d" "$d"
-	elif [ "$mode" = check ]; then
+		check_repo "$d" "$d"
+	else
 		# an empty dir (lost+found on a fresh disk) holds nothing to lose
 		if [ -d "$d" ] && ls -A "$d" >/dev/null 2>&1 && [ -z "$(ls -A "$d")" ]; then
 			continue
@@ -412,10 +371,8 @@ for d in * .[!.]* ..?*; do
 done
 
 if [ -d notes ] && [ -e notes/.git ]; then
-	[ "$mode" = check ] && check_repo notes notes
-elif [ "$mode" = check ]; then
+	check_repo notes notes
+else
 	printf 'F notes: missing or not a git repo\n'
 fi
-dump Y notes/stew.yaml
-dump N notes/README.md
 printf 'DONE\n'

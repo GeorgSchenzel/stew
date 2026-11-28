@@ -1,13 +1,14 @@
-//! The agent runtime: what stew itself does with agents at the hub (connect a stew, start an
-//! agent, list them with their status, attach). hc implements it now: the hub's core is hc's
-//! default session (`stew-hc.service`, or whoever started it first: herdr-app, a plain `hc`),
-//! which adds each stew as a machine reached through `stew exec <id> --no-start -- sh -c`,
-//! so a stopped stew stays stopped (hc's reconnect loop never starts one). Agents in a stew
-//! use hc themselves; stew only starts the first.
+//! The agent runtime, hc: what stew itself does with agents at the hub (connect a stew,
+//! start an agent, list them with their status, attach). The hub's core is hc's default
+//! session (`stew-hc.service`, or whoever started it first: herdr-app, a plain `hc`), which
+//! adds each placed stew as a machine reached through `stew exec <id> --no-start -- sh -c`,
+//! so a stopped box stays stopped (hc's reconnect loop never starts one). Each stew has a core
+//! of its own there (`HC_SESSION=stew-<id>`); agents in a stew use hc themselves, stew only
+//! starts what crosses cores.
 //!
-//! herdr-app (plan.md, herdr-app): each stew is one space on its machine. At connect stew
-//! starts a shell at the root labelled `herdr.space`/`herdr.tab` unless the space has a
-//! terminal; every agent stew starts is a tab of that space.
+//! herdr-app: each stew is one space on its machine. At connect stew starts a shell at the
+//! root labelled `herdr.space`/`herdr.tab` unless the space has a terminal; every agent stew
+//! starts is a tab of that space.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -15,11 +16,10 @@ use std::process::Command;
 use std::time::Duration;
 
 use serde_json::Value;
-use stew_proto::AgentInfo;
 
-use crate::config::{Config, RuntimeKind};
 use crate::driver::{Launch, run_command};
 use crate::error::{Result, fail};
+use crate::proto::AgentInfo;
 
 /// The hub core's session: hc's default one. `HC_SESSION` is removed from every call, never
 /// inherited; this names its socket.
@@ -46,71 +46,8 @@ pub fn via(id: &str) -> String {
     format!("stew exec {id} --no-start -- sh -c")
 }
 
-pub trait Runtime: Send + Sync {
-    /// Adds the stew as a machine, reached by `via`; one that is already there the same way
-    /// is kept, one reached another way is replaced. Then its space: a shell in `root`
-    /// unless the space has a terminal.
-    fn connect(&self, id: &str, via: &str, root: &str) -> Result<()>;
-    /// Forgets the machine (nothing there is stopped by this).
-    fn disconnect(&self, id: &str) -> Result<()>;
-    /// Starts `argv` in a new terminal on the stew's machine, in `cwd`, named `<prefix>-<n>`.
-    /// Returns its address, `<id>/<name>`.
-    fn run(&self, id: &str, prefix: &str, argv: &[String], cwd: &str) -> Result<String>;
-    /// Live terminals on stews' machines, by machine (stew's own shell left out).
-    fn agents(&self) -> Result<BTreeMap<String, Vec<AgentInfo>>>;
-    /// The command line that attaches a client's terminal to `address`.
-    fn attach(&self, address: &str) -> Result<Launch>;
-    /// The command that stops the stew's own core where it lives, its terminals with it
-    /// (a host stew's core outlives its dir otherwise). None: nothing to stop.
-    fn stop_there(&self) -> Option<Vec<String>>;
-}
-
-pub fn for_config(config: &Config) -> Box<dyn Runtime> {
-    match config.runtime.unwrap_or(RuntimeKind::Hc) {
-        RuntimeKind::Hc => Box::new(Hc::new("hc")),
-        RuntimeKind::None => Box::new(NoRuntime),
-    }
-}
-
-/// Whether the config's runtime can start agents (checked before anything is claimed or
-/// started for one).
-pub fn can_run(config: &Config) -> Result<()> {
-    match config.runtime {
-        Some(RuntimeKind::None) => Err(fail!("{NONE}")),
-        _ => Ok(()),
-    }
-}
-
-/// `runtime: none`: stews without agents.
-pub struct NoRuntime;
-
-const NONE: &str = "no agent runtime (`runtime: none` in stew's config.yaml)";
-
-impl Runtime for NoRuntime {
-    fn connect(&self, _: &str, _: &str, _: &str) -> Result<()> {
-        Ok(())
-    }
-    fn disconnect(&self, _: &str) -> Result<()> {
-        Ok(())
-    }
-    fn run(&self, _: &str, _: &str, _: &[String], _: &str) -> Result<String> {
-        Err(fail!("{NONE}"))
-    }
-    fn agents(&self) -> Result<BTreeMap<String, Vec<AgentInfo>>> {
-        Ok(BTreeMap::new())
-    }
-    fn attach(&self, _: &str) -> Result<Launch> {
-        Err(fail!("{NONE}"))
-    }
-    fn stop_there(&self) -> Option<Vec<String>> {
-        None
-    }
-}
-
-pub struct Hc {
-    /// `hc` by name, from PATH (never a store path).
-    bin: String,
-}
+/// hc, by name from PATH (never a store path).
+pub struct Hc;
 
 /// An error hc reported: its kind (`name_taken`, `machine_unknown`, …) and message.
 struct HcError {
@@ -119,12 +56,8 @@ struct HcError {
 }
 
 impl Hc {
-    pub fn new(bin: &str) -> Self {
-        Hc { bin: bin.into() }
-    }
-
     fn command(&self) -> Command {
-        let mut cmd = Command::new(&self.bin);
+        let mut cmd = Command::new("hc");
         // the hub's core (the default session), whatever the daemon was started from
         for var in HC_VARS {
             cmd.env_remove(var);
@@ -272,8 +205,11 @@ fn machine_of(address: &str) -> Option<&str> {
     address.split_once('/').map(|(m, _)| m)
 }
 
-impl Runtime for Hc {
-    fn connect(&self, id: &str, via: &str, root: &str) -> Result<()> {
+impl Hc {
+    /// Adds the stew as a machine, reached by `via`; one that is already there the same way
+    /// is kept, one reached another way is replaced. Then its space: a shell in `root`
+    /// unless the space has a terminal.
+    pub fn connect(&self, id: &str, via: &str, root: &str) -> Result<()> {
         let there = self.machines()?.get(id).map(|t| t == via);
         if there != Some(true) {
             if there.is_some() {
@@ -328,58 +264,54 @@ impl Runtime for Hc {
         Ok(())
     }
 
-    fn disconnect(&self, id: &str) -> Result<()> {
+    /// Forgets the machine (nothing there is stopped by this).
+    pub fn disconnect(&self, id: &str) -> Result<()> {
         if self.machines()?.contains_key(id) {
             self.ok(&["machine", "rm", id, "--json"], SHORT)?;
         }
         Ok(())
     }
 
-    fn run(&self, id: &str, prefix: &str, argv: &[String], cwd: &str) -> Result<String> {
+    /// Starts `argv` in a new terminal on the stew's machine, in `cwd`, named `<prefix>-<n>`
+    /// (the first number no terminal there has), a tab of the stew's space. Returns its
+    /// address, `<id>/<name>`.
+    pub fn run(&self, id: &str, prefix: &str, argv: &[String], cwd: &str) -> Result<String> {
         let taken: Vec<String> = self
             .terminals()?
             .iter()
             .filter(|t| t["address"].as_str().and_then(machine_of) == Some(id))
             .filter_map(|t| t["name"].as_str().map(String::from))
             .collect();
-        let mut n = 1;
-        for _ in 0..8 {
-            while taken.contains(&format!("{prefix}-{n}")) {
-                n += 1;
-            }
-            let name = format!("{prefix}-{n}");
-            // a tab of the stew's space, its id the agent's name
-            let space = format!("herdr.space={SPACE}");
-            let tab = format!("herdr.tab={name}");
-            let mut args = vec![
-                "run",
-                "--bg",
-                "--on",
-                id,
-                "--cwd",
-                cwd,
-                "--name",
-                &name,
-                "--label",
-                &space,
-                "--label",
-                &tab,
-                "--no-parent",
-                "--json",
-                "--",
-            ];
-            args.extend(argv.iter().map(String::as_str));
-            match self.call(&args, LONG) {
-                Ok(_) => return Ok(format!("{id}/{name}")),
-                // started at the same moment by someone else: the next number
-                Err(e) if e.kind == "name_taken" => n += 1,
-                Err(e) => return Err(fail!("hc run on {id}: {}", e.message)),
-            }
-        }
-        Err(fail!("no free terminal name for {prefix} on {id}"))
+        let n = (1..)
+            .find(|n| !taken.contains(&format!("{prefix}-{n}")))
+            .expect("a free number");
+        let name = format!("{prefix}-{n}");
+        let space = format!("herdr.space={SPACE}");
+        let tab = format!("herdr.tab={name}");
+        let mut args = vec![
+            "run",
+            "--bg",
+            "--on",
+            id,
+            "--cwd",
+            cwd,
+            "--name",
+            &name,
+            "--label",
+            &space,
+            "--label",
+            &tab,
+            "--no-parent",
+            "--json",
+            "--",
+        ];
+        args.extend(argv.iter().map(String::as_str));
+        self.ok(&args, LONG)?;
+        Ok(format!("{id}/{name}"))
     }
 
-    fn agents(&self) -> Result<BTreeMap<String, Vec<AgentInfo>>> {
+    /// Live terminals on stews' machines, by machine (stew's own shell left out).
+    pub fn agents(&self) -> Result<BTreeMap<String, Vec<AgentInfo>>> {
         let mut by: BTreeMap<String, Vec<AgentInfo>> = BTreeMap::new();
         for t in self.terminals()? {
             let Some(address) = t["address"].as_str() else {
@@ -404,28 +336,28 @@ impl Runtime for Hc {
         Ok(by)
     }
 
-    /// `env -u …`: the client runs it with its own environment, whose hc variables must
-    /// not pick another core.
-    fn attach(&self, address: &str) -> Result<Launch> {
+    /// The command line that attaches a client's terminal to `address`: `env -u …`, as the
+    /// client runs it with its own environment, whose hc variables must not pick another
+    /// core.
+    pub fn attach(&self, address: &str) -> Launch {
         let mut argv = vec!["env".to_string()];
         for var in HC_VARS {
             argv.extend(["-u".into(), var.into()]);
         }
-        argv.extend([self.bin.clone(), "attach".into(), address.into()]);
-        Ok(Launch {
+        argv.extend(["hc".into(), "attach".into(), address.into()]);
+        Launch {
             argv,
             cwd: None,
             env: vec![],
-            path: vec![],
-        })
+        }
     }
 
-    fn stop_there(&self) -> Option<Vec<String>> {
-        Some(
-            ["hc", "server", "stop", "--json"]
-                .map(String::from)
-                .to_vec(),
-        )
+    /// The command that stops the stew's own core where it lives, its terminals with it
+    /// (a host stew's core outlives its dir otherwise).
+    pub fn stop_there(&self) -> Vec<String> {
+        ["hc", "server", "stop", "--json"]
+            .map(String::from)
+            .to_vec()
     }
 }
 

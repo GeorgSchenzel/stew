@@ -4,8 +4,8 @@
 
 use crate::error::{Result, fail};
 
-/// Whether a repo argument is a URL rather than a catalog name (names have no `:` and
-/// never start with `/` or `.`).
+/// Whether a repo argument is a URL rather than a name (names have no `:` and never start
+/// with `/` or `.`).
 pub fn looks_like_url(s: &str) -> bool {
     s.contains(':') || s.starts_with('/') || s.starts_with('.')
 }
@@ -64,6 +64,17 @@ pub fn same_repo(a: &str, b: &str) -> bool {
 pub fn repo_name(url: &str) -> &str {
     let p = trim_path(url);
     p.rsplit(['/', ':']).next().unwrap_or(p)
+}
+
+/// The last two path components of a remote, without `.git`: `owner/name`.
+pub fn owner_name(url: &str) -> String {
+    let p = trim_path(url);
+    let mut parts = p.rsplit(['/', ':']);
+    let name = parts.next().unwrap_or(p);
+    match parts.next() {
+        Some(owner) if !owner.is_empty() => format!("{owner}/{name}"),
+        _ => name.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -137,6 +148,8 @@ mod tests {
         assert_eq!(repo_name("git@host:a/b.git"), "b");
         assert_eq!(repo_name("git@host:b.git"), "b");
         assert_eq!(repo_name("/srv/git/x.git/"), "x");
+        assert_eq!(owner_name("https://github.com/a/bento"), "a/bento");
+        assert_eq!(owner_name("/srv/git/x.git"), "git/x");
         assert!(
             looks_like_url("git@host:a/b") && looks_like_url("/x") && !looks_like_url("work/x")
         );

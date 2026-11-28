@@ -70,7 +70,7 @@ pub fn assemble(dir: &Path, repo: Option<&Path>) -> Result<Vec<String>> {
         }
     }
     fs::create_dir_all(&new)?;
-    for (skill, body) in [("stew", stew_proto::SKILL), ("herdr-core", HC_STUB)] {
+    for (skill, body) in [("stew", crate::proto::SKILL), ("herdr-core", HC_STUB)] {
         fs::create_dir_all(new.join(skill))?;
         fs::write(new.join(skill).join("SKILL.md"), body)?;
     }
@@ -160,7 +160,7 @@ mod tests {
         assert_eq!(names(&dir), ["herdr-core", "stew"]);
         assert_eq!(
             fs::read_to_string(dir.join("stew/SKILL.md")).unwrap(),
-            stew_proto::SKILL
+            crate::proto::SKILL
         );
         assert_eq!(
             fs::read_to_string(dir.join("herdr-core/SKILL.md")).unwrap(),
@@ -194,7 +194,7 @@ mod tests {
         assert!(!dir.join("review/leak").exists());
         assert_eq!(
             fs::read_to_string(dir.join("stew/SKILL.md")).unwrap(),
-            stew_proto::SKILL
+            crate::proto::SKILL
         );
         assert!(w.len() == 1 && w[0].contains("stew"), "{w:?}");
 

@@ -1,14 +1,17 @@
 //! The transcripts repo: raw session exports, `<id>/<agent>-<session>.json[l]` plus a
-//! `.meta.json` (agent, version, stew, dir, dates). Only the hub has a checkout
-//! (`~/.local/share/stew/transcripts`); it is never cloned into a stew.
+//! `.meta.json` (agent, version, stew, dir, dates), and `unassigned/…` for sessions that ran
+//! under no stew's root. Only the hub has a checkout (`~/.local/share/stew/transcripts`); it
+//! is never cloned into a stew.
 //!
-//! Export is stew's code run where the stew lives, through the driver's `exec`
-//! (`scripts/export.sh`), in two passes: `list` names the sessions under the root (claude's
-//! jsonl files with their sha256, opencode's `session list`), the hub picks the ones that
-//! changed since the last export (claude: the sha256; opencode: its `updated` time), and
-//! `send` returns only those. Files are rewritten only when their bytes change. Commits come
-//! daily (the hourly timer) or at once (`stop`, `remove`, `export --push`), so a growing
-//! session is one new version a day.
+//! Export is stew's code run on a site, outside every stew, through the driver's
+//! `exec_site` (`scripts/export.sh`): one pass per site over every session there (in a box,
+//! every one in its HOME; on a host, those that ran in the site's dir), each filed under the
+//! stew whose root it ran under. Two steps: `list` names the sessions (claude's jsonl files
+//! with their sha256, opencode's `session list`), the hub picks the ones that changed since
+//! the last export (claude: the sha256; opencode: its `updated` time), and `send` returns only
+//! those. Files are rewritten only when their bytes change. Commits come daily (the hourly
+//! timer) or at once (`down`, `export --push`), so a growing session is one new version a
+//! day.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -18,14 +21,17 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::driver::{Driver, Status, Target};
+use crate::driver::{Driver, Status};
 use crate::error::{Result, fail};
 use crate::git::{git, git_ok, git_with};
 use crate::inspect::sh;
 
 pub const EXPORT: &str = include_str!("scripts/export.sh");
 
-/// How long listing a stew's sessions may take.
+/// Where sessions that ran under no stew's root are filed.
+pub const UNASSIGNED: &str = "unassigned";
+
+/// How long listing a site's sessions may take.
 const LIST_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// How long sending them may take.
 const SEND_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -41,9 +47,10 @@ pub struct Meta {
     pub agent: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// The stew it ran in, or `unassigned`.
     pub stew: String,
     pub session: String,
-    /// Where it ran, relative to the stew's root (`.`: the root).
+    /// Where it ran: relative to the stew's root (`.`: the root); unassigned, as it is.
     pub dir: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<String>,
@@ -54,10 +61,10 @@ pub struct Meta {
     pub sha256: Option<String>,
 }
 
-/// What one stew's export did.
+/// What one site's export did.
 #[derive(Debug, Default)]
 pub struct Report {
-    /// Sessions under its root.
+    /// Sessions found.
     pub sessions: usize,
     /// Content or metadata files written (changed or new).
     pub written: usize,
@@ -66,7 +73,7 @@ pub struct Report {
 }
 
 pub enum Exported {
-    /// `no_start` and the stew isn't running.
+    /// `no_start` and the site isn't running.
     NotRunning,
     Done(Report),
 }
@@ -108,7 +115,7 @@ fn records(out: &[u8]) -> Result<Vec<Rec>> {
                 recs.push(Rec::Blob(fields, out[at..at + n].to_vec()));
                 at += n + 1;
             }
-            "R" | "C" | "V" | "E" => recs.push(Rec::Line(fields)),
+            "R" | "C" | "V" | "E" | "N" => recs.push(Rec::Line(fields)),
             _ => return Err(fail!("unexpected export output: {line}")),
         }
     }
@@ -181,6 +188,21 @@ fn oc_time(v: &Value, key: &str) -> Option<String> {
         Value::String(s) => Some(s.clone()),
         _ => None,
     }
+}
+
+/// The stew a session ran in and where, from the dir it ran in: under `base/<id>` that
+/// stew; anywhere else unassigned (`all`: a box, whose every session is the site's), or none
+/// (a host: not the site's).
+fn file_under(base: &str, dir: &str, all: bool) -> Option<(String, String)> {
+    let unassigned = || (UNASSIGNED.to_string(), dir.to_string());
+    let Some(rest) = under(base, dir) else {
+        return all.then(unassigned);
+    };
+    let (first, inner) = rest.split_once('/').unwrap_or((&rest, "."));
+    if first == "." || crate::id::check(first).is_err() {
+        return Some(unassigned());
+    }
+    Some((first.to_string(), inner.to_string()))
 }
 
 /// An opencode session found in a list.
@@ -354,51 +376,48 @@ impl Transcripts {
     }
 }
 
-/// Exports one stew's sessions into the checkout. The script runs where the stew lives
-/// (`no_start`: not if it is stopped); `lock` guards the checkout while files are written.
+/// Exports a site's sessions into the checkout. The script runs on the site (`no_start`:
+/// not if it is stopped); `lock` guards the checkout while files are written.
 pub fn export(
     tr: &Transcripts,
     lock: &std::sync::Mutex<()>,
     driver: &dyn Driver,
-    t: &Target,
     no_start: bool,
 ) -> Result<Exported> {
-    let id = &t.id;
-    let out = driver.exec(
-        t,
-        &sh(EXPORT, &["list"]),
-        None,
+    let all = driver.sandbox();
+    let scope = if all { "all" } else { "base" };
+    let out = driver.exec_site(
+        &sh(EXPORT, &["list", scope]),
         None,
         no_start,
         Some(LIST_TIMEOUT),
     )?;
     match out.status {
-        Status::NotRunning => return Ok(Exported::NotRunning),
-        Status::NoBox => return Err(fail!("stew {id} is not on its site")),
+        Status::NotRunning | Status::NoBox => return Ok(Exported::NotRunning),
         Status::Exited(0) => {}
         Status::Exited(_) => return Err(fail!("listing its sessions failed: {}", out.reason())),
     }
     let mut report = Report::default();
-    let mut root = None;
+    let mut base = None;
     let mut oc_version = None;
     let mut claude: Vec<ClaudeSession> = Vec::new();
     let mut lists: Vec<(String, Vec<u8>)> = Vec::new();
     for rec in records(&out.stdout)? {
         match rec {
             Rec::Line(f) => match f[0].as_str() {
-                "R" if f.len() == 2 => root = Some(f[1].clone()),
+                "R" if f.len() == 2 => base = Some(f[1].clone()),
                 "V" if f.len() == 3 && f[1] == "opencode" => {
                     oc_version = Some(f[2].trim().to_string()).filter(|v| !v.is_empty())
                 }
                 "C" if f.len() == 4 => {
-                    let root = root.as_deref().unwrap_or("");
+                    let base = base.as_deref().unwrap_or("/");
                     let file = &f[1];
                     let stem = Path::new(file)
                         .file_name()
                         .and_then(|n| n.to_str())
                         .and_then(|n| n.strip_suffix(".jsonl"))
                         .unwrap_or("");
-                    let Some(dir) = under(root, &f[3]) else {
+                    let Some((stew, dir)) = file_under(base, &f[3], all) else {
                         continue;
                     };
                     if !session_ok(stem) {
@@ -412,7 +431,7 @@ pub fn export(
                         meta: Meta {
                             agent: "claude".into(),
                             version: None,
-                            stew: id.clone(),
+                            stew,
                             session: stem.to_string(),
                             dir,
                             created: None,
@@ -428,9 +447,9 @@ pub fn export(
             Rec::Blob(f, _) => return Err(fail!("bad export record: {}", f.join("\t"))),
         }
     }
-    let root = root.ok_or_else(|| fail!("the export named no root"))?;
+    let base = base.ok_or_else(|| fail!("the export named no base"))?;
 
-    // opencode's sessions: those whose directory is the root or below it
+    // opencode's sessions, each once (a list names every session of its project)
     let mut oc: BTreeMap<String, OcSession> = BTreeMap::new();
     for (ran, bytes) in lists {
         if bytes.iter().all(u8::is_ascii_whitespace) {
@@ -459,12 +478,8 @@ pub fn export(
                     .push(format!("opencode session {sid}: a bad id"));
                 continue;
             }
-            // on the host every stew shares opencode's state: only what ran here counts
-            let Some(dir) = s
-                .get("directory")
-                .and_then(Value::as_str)
-                .and_then(|d| under(&root, d))
-            else {
+            let dir = s.get("directory").and_then(Value::as_str).unwrap_or("");
+            let Some((stew, dir)) = file_under(&base, dir, all) else {
                 continue;
             };
             oc.entry(sid.to_string()).or_insert(OcSession {
@@ -472,7 +487,7 @@ pub fn export(
                 meta: Meta {
                     agent: "opencode".into(),
                     version: oc_version.clone(),
-                    stew: id.clone(),
+                    stew,
                     session: sid.to_string(),
                     dir,
                     created: oc_time(&s, "created"),
@@ -489,8 +504,8 @@ pub fn export(
     let mut by_file: BTreeMap<String, Meta> = BTreeMap::new();
     for c in claude {
         let key = format!("claude-{}", c.meta.session);
-        let had = tr.meta(id, &key);
-        let content = tr.path(id, &format!("{key}.jsonl"));
+        let had = tr.meta(&c.meta.stew, &key);
+        let content = tr.path(&c.meta.stew, &format!("{key}.jsonl"));
         if had.as_ref().and_then(|m| m.sha256.as_ref()) == c.meta.sha256.as_ref()
             && content.is_file()
         {
@@ -502,8 +517,8 @@ pub fn export(
     let mut by_id: BTreeMap<String, Meta> = BTreeMap::new();
     for (sid, s) in oc {
         let key = format!("opencode-{sid}");
-        let had = tr.meta(id, &key);
-        let content = tr.path(id, &format!("{key}.json"));
+        let had = tr.meta(&s.meta.stew, &key);
+        let content = tr.path(&s.meta.stew, &format!("{key}.json"));
         if had.as_ref() == Some(&s.meta) && content.is_file() {
             continue;
         }
@@ -514,11 +529,9 @@ pub fn export(
         return Ok(Exported::Done(report));
     }
 
-    let out = driver.exec(
-        t,
+    let out = driver.exec_site(
         &sh(EXPORT, &["send"]),
         Some(wanted.as_bytes()),
-        None,
         no_start,
         Some(SEND_TIMEOUT),
     )?;
@@ -527,10 +540,15 @@ pub fn export(
     }
     let recs = records(&out.stdout)?;
     let _lock = lock.lock().unwrap_or_else(|p| p.into_inner());
-    let mut sent = BTreeSet::new();
+    // what was sent, or said not to be
+    let mut answered = BTreeSet::new();
     for rec in recs {
         match rec {
             Rec::Line(f) if f[0] == "E" => report.problems.push(f[1..].join(" ")),
+            Rec::Line(f) if f[0] == "N" && f.len() == 3 => {
+                report.problems.push(format!("{} not sent: {}", f[1], f[2]));
+                answered.insert(f[1].clone());
+            }
             Rec::Blob(f, bytes) if f.len() == 3 && f[0] == "F" && f[1] == "C" => {
                 let Some(mut meta) = by_file.get(&f[2]).cloned() else {
                     return Err(fail!("the export sent {}, which was not asked for", f[2]));
@@ -540,9 +558,10 @@ pub fn export(
                 meta.created = created;
                 meta.updated = updated;
                 let key = format!("claude-{}", meta.session);
-                report.written += usize::from(tr.put(id, &format!("{key}.jsonl"), &bytes)?);
-                report.written += usize::from(tr.put_meta(id, &key, &meta)?);
-                sent.insert(f[2].clone());
+                report.written +=
+                    usize::from(tr.put(&meta.stew, &format!("{key}.jsonl"), &bytes)?);
+                report.written += usize::from(tr.put_meta(&meta.stew, &key, &meta)?);
+                answered.insert(f[2].clone());
             }
             Rec::Blob(f, bytes) if f.len() == 3 && f[0] == "F" && f[1] == "O" => {
                 let Some(meta) = by_id.get(&f[2]) else {
@@ -551,6 +570,7 @@ pub fn export(
                         f[2]
                     ));
                 };
+                answered.insert(f[2].clone());
                 if serde_json::from_slice::<Value>(&bytes).is_err() {
                     report
                         .problems
@@ -558,15 +578,15 @@ pub fn export(
                     continue;
                 }
                 let key = format!("opencode-{}", meta.session);
-                report.written += usize::from(tr.put(id, &format!("{key}.json"), &bytes)?);
-                report.written += usize::from(tr.put_meta(id, &key, meta)?);
-                sent.insert(f[2].clone());
+                report.written +=
+                    usize::from(tr.put(&meta.stew, &format!("{key}.json"), &bytes)?);
+                report.written += usize::from(tr.put_meta(&meta.stew, &key, meta)?);
             }
             _ => return Err(fail!("bad export record from send")),
         }
     }
     for missing in by_file.keys().chain(by_id.keys()) {
-        if !sent.contains(missing) && !report.problems.iter().any(|p| p.contains(missing)) {
+        if !answered.contains(missing) {
             report.problems.push(format!("{missing} was not sent"));
         }
     }

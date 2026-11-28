@@ -1,19 +1,19 @@
-//! stew's hub: the daemon every client talks to, and the host CLI as one of its clients.
+//! stew's hub: the daemon every client talks to, and the CLI (on the host and in a stew) as
+//! its client.
 
 pub mod agent;
-pub mod catalog;
 pub mod config;
 pub mod daemon;
 pub mod driver;
 pub mod error;
 pub mod git;
 pub mod id;
-pub mod inbox;
 pub mod inspect;
 pub mod mirror;
+pub mod notes;
 pub mod ops;
 pub mod paths;
-pub mod readme;
+pub mod proto;
 pub mod refs;
 pub mod runtime;
 pub mod skills;

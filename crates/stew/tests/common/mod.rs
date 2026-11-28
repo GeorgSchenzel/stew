@@ -1,10 +1,16 @@
 #![allow(dead_code)]
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+//! A scratch world for stew's tests: its own HOME, git config, XDG and runtime dirs, a bare
+//! notes remote, repos as bare remotes, the daemon in the foreground on its own socket, and
+//! the CLI as its client. Nothing of the user's (config, state, hc cores) is touched.
 
-use stew::paths::Paths;
+use std::fs;
+use std::io::Write;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
 use tempfile::TempDir;
 
 pub struct Env {
@@ -21,7 +27,7 @@ impl Env {
         fs::create_dir_all(&home).unwrap();
         fs::write(
             base.join("gitconfig"),
-            "[user]\nname = T\nemail = t@example.com\n[init]\ndefaultBranch = main\n",
+            "[user]\nname = T\nemail = t@example.com\n[init]\ndefaultBranch = main\n[protocol \"file\"]\nallow = always\n",
         )
         .unwrap();
         Env {
@@ -40,24 +46,18 @@ impl Env {
         d
     }
 
-    pub fn paths(&self) -> Paths {
-        Paths::under(&self.home)
-    }
-
     /// An isolated environment: this home, this gitconfig, no XDG or stew variables.
     pub fn envs(&self, cmd: &mut Command) {
         for var in [
             "XDG_CONFIG_HOME",
             "XDG_STATE_HOME",
             "XDG_DATA_HOME",
-            "STEW_SOCKET",
             "STEW_HUB",
-            "STEW_TOKEN",
-            "STEW_CLIENT_DIR",
             "HC_SESSION",
             "HC_SOCKET",
             "HC_TERMINAL_ID",
             "HC_TERMINAL_SOCKET",
+            "CLAUDE_CONFIG_DIR",
         ] {
             cmd.env_remove(var);
         }
@@ -69,25 +69,35 @@ impl Env {
     }
 
     pub fn git(&self, dir: &Path, args: &[&str]) -> String {
-        self.git_env(dir, args, &[])
-    }
-
-    pub fn git_env(&self, dir: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
         let mut cmd = Command::new("git");
         cmd.arg("-C").arg(dir).args(args);
         self.envs(&mut cmd);
-        cmd.envs(env.iter().copied());
         let out = cmd.output().unwrap();
         assert!(
             out.status.success(),
-            "git {args:?} failed: {}",
+            "git {args:?} in {} failed: {}",
+            dir.display(),
             String::from_utf8_lossy(&out.stderr)
         );
         String::from_utf8_lossy(&out.stdout).trim_end().to_string()
     }
 
-    /// A bare remote `<base>/remotes/<name>.git` with a commit on each branch and `HEAD`
-    /// pointing at `head` (which need not exist).
+    /// A shell command in `dir`, as an agent in a stew would run it.
+    pub fn sh(&self, dir: &Path, script: &str) -> String {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]).current_dir(dir);
+        self.envs(&mut cmd);
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{script}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// A bare remote `<base>/remotes/<name>.git` (`name` may have an owner: `x/app`) with a
+    /// commit on each branch and `HEAD` pointing at `head` (which need not exist).
     pub fn remote(&self, name: &str, branches: &[&str], head: &str) -> PathBuf {
         let bare = self.base.join(format!("remotes/{name}.git"));
         let work = self.base.join(format!("work/{name}"));
@@ -123,5 +133,195 @@ impl Env {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(&p, text).unwrap();
         p
+    }
+}
+
+/// Writes an executable script through a child process, so no fd of this process (which a
+/// fork in another test thread could inherit) holds it open for writing when it runs
+/// (`Text file busy`).
+pub fn script(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let tmp = path.with_extension("txt");
+    fs::write(&tmp, text).unwrap();
+    let ok = Command::new("install")
+        .args(["-m", "755"])
+        .arg(&tmp)
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(ok.success());
+}
+
+pub fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while !ok() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A child killed by its PID when dropped.
+pub struct Kid(pub Child);
+
+impl Drop for Kid {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+pub struct Run {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// A world with a hub: the notes remote, site `t` (the default: host in `<base>/stews`) and
+/// `t2` (host in `<base>/stews2`), and the transcripts remote; `extra` is more config.
+pub struct World {
+    pub env: Env,
+    pub notes: PathBuf,
+    pub stews: PathBuf,
+    pub transcripts: PathBuf,
+    pub socket: PathBuf,
+    /// Dirs put first on the daemon's PATH.
+    pub path: Vec<PathBuf>,
+    pub daemon: Option<Kid>,
+}
+
+impl World {
+    pub fn new(extra: &str) -> Self {
+        let env = Env::new();
+        let notes = env.base.join("remotes/notes.git");
+        let transcripts = env.base.join("remotes/transcripts.git");
+        for r in [&notes, &transcripts] {
+            env.git(&env.base, &["init", "-q", "--bare", r.to_str().unwrap()]);
+        }
+        let stews = env.base.join("stews");
+        env.write(
+            ".config/stew/config.yaml",
+            &format!(
+                "artifacts: {}\ntranscripts: {}\nsite: t\nsites:\n  t: {{driver: host, root: {}}}\n  t2: {{driver: host, root: {}2}}\n{extra}",
+                notes.display(),
+                transcripts.display(),
+                stews.display(),
+                stews.display()
+            ),
+        );
+        let socket = env.base.join("run/stew.sock");
+        let mut w = World {
+            env,
+            notes,
+            stews,
+            transcripts,
+            socket,
+            path: vec![],
+            daemon: None,
+        };
+        w.start();
+        w
+    }
+
+    /// (Re)starts the daemon.
+    pub fn start(&mut self) {
+        self.daemon.take();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_stew"));
+        cmd.args(["daemon", "--socket", self.socket.to_str().unwrap()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        self.env.envs(&mut cmd);
+        cmd.env("PATH", self.path_var());
+        self.daemon = Some(Kid(cmd.spawn().unwrap()));
+        let socket = self.socket.clone();
+        wait_for("the daemon", 10, || UnixStream::connect(&socket).is_ok());
+    }
+
+    /// `path`, then the dir of the stew binary (host stews' processes find `stew` there),
+    /// then the test's own PATH.
+    pub fn path_var(&self) -> std::ffi::OsString {
+        let exe = PathBuf::from(env!("CARGO_BIN_EXE_stew"));
+        let own = std::env::var_os("PATH").unwrap_or_default();
+        std::env::join_paths(
+            self.path
+                .iter()
+                .cloned()
+                .chain([exe.parent().unwrap().to_path_buf()])
+                .chain(std::env::split_paths(&own)),
+        )
+        .unwrap()
+    }
+
+    pub fn stew_in(&self, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Run {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_stew"));
+        cmd.args(args)
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        self.env.envs(&mut cmd);
+        cmd.env("STEW_HUB", format!("unix:{}", self.socket.display()));
+        let mut child = cmd.spawn().unwrap();
+        {
+            let mut i = child.stdin.take().unwrap();
+            if let Some(data) = stdin {
+                i.write_all(data).unwrap();
+            }
+        }
+        let out = child.wait_with_output().unwrap();
+        Run {
+            code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        }
+    }
+
+    pub fn stew(&self, args: &[&str]) -> Run {
+        self.stew_in(args, &self.env.base, None)
+    }
+
+    pub fn ok(&self, args: &[&str]) -> Run {
+        let r = self.stew(args);
+        assert_eq!(r.code, 0, "stew {args:?}: {}", r.stderr);
+        r
+    }
+
+    /// `stew new …`, its id.
+    pub fn new_stew(&self, args: &[&str]) -> String {
+        let mut all = vec!["new"];
+        all.extend(args);
+        self.ok(&all).stdout.trim().to_string()
+    }
+
+    pub fn root(&self, id: &str) -> PathBuf {
+        self.stews.join(id)
+    }
+
+    /// A file on a stew's notes branch on the remote, if there.
+    pub fn file(&self, id: &str, file: &str) -> Option<String> {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C")
+            .arg(&self.notes)
+            .args(["show", &format!("refs/heads/stew/{id}:{file}")]);
+        self.env.envs(&mut cmd);
+        let out = cmd.output().unwrap();
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// The placements in the hub's state file.
+    pub fn placed(&self) -> serde_json::Value {
+        let text = fs::read_to_string(self.env.home.join(".local/state/stew/state.json"))
+            .unwrap_or_else(|_| "{}".into());
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["stews"].clone()
+    }
+
+    pub fn git(&self, dir: &Path, args: &[&str]) -> String {
+        self.env.git(dir, args)
+    }
+
+    pub fn sh(&self, dir: &Path, script: &str) -> String {
+        self.env.sh(dir, script)
     }
 }

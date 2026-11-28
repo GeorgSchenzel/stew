@@ -2,38 +2,35 @@
 //! `~/projects/stews/<id>`) on the hub's host, `exec` a local process in it, no ports of its
 //! own. For what bento can't do (bento itself: no KVM in a box) and for stew's own tests.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::{
-    BoxState, Driver, ExecOpts, Launch, LocalRemotes, Output, Port, Status, Target, hc_session, run,
-};
+use super::{Driver, ExecOpts, Launch, Output, Port, Status, hc_session, run};
 use crate::config::DriverKind;
 use crate::error::{Result, fail};
 use crate::id;
 
 pub struct Host {
     dir: PathBuf,
-    /// `STEW_HUB` for processes in its stews.
-    hub: String,
-    /// The dir holding the in-box client (as `stew`), first on its stews' `PATH`.
-    client: Option<PathBuf>,
+    /// The hub's socket, `STEW_HUB` for processes in its stews.
+    hub: PathBuf,
 }
 
 impl Host {
-    pub fn new(dir: PathBuf, hub: String, client: Option<PathBuf>) -> Self {
-        Host { dir, hub, client }
+    pub fn new(dir: PathBuf, hub: PathBuf) -> Self {
+        Host { dir, hub }
     }
 
-    fn root_dir(&self, t: &Target) -> Result<PathBuf> {
-        id::check(&t.id)?;
-        Ok(self.dir.join(&t.id))
+    fn root_dir(&self, id: &str) -> Result<PathBuf> {
+        id::check(id)?;
+        Ok(self.dir.join(id))
     }
 
     /// The root, which must be a real dir (not a symlink).
-    fn existing_root(&self, t: &Target) -> Result<Option<PathBuf>> {
-        let root = self.root_dir(t)?;
+    fn existing_root(&self, id: &str) -> Result<Option<PathBuf>> {
+        let root = self.root_dir(id)?;
         match fs::symlink_metadata(&root) {
             Ok(m) if m.is_dir() => Ok(Some(root)),
             Ok(_) => Err(fail!("{} is not a dir", root.display())),
@@ -42,18 +39,11 @@ impl Host {
         }
     }
 
-    fn env(&self, t: &Target) -> Vec<(String, String)> {
-        let mut env = t.env.clone();
-        env.push(("STEW_HUB".into(), format!("unix:{}", self.hub)));
-        env.push(("HC_SESSION".into(), hc_session(&t.id)));
-        env
-    }
-
-    fn path(&self) -> Vec<String> {
-        self.client
-            .iter()
-            .map(|d| d.to_string_lossy().into_owned())
-            .collect()
+    fn env(&self, id: &str) -> Vec<(String, String)> {
+        vec![
+            ("STEW_HUB".into(), format!("unix:{}", self.hub.display())),
+            ("HC_SESSION".into(), hc_session(id)),
+        ]
     }
 }
 
@@ -62,47 +52,47 @@ impl Driver for Host {
         DriverKind::Host
     }
 
-    fn create(&self, t: &Target) -> Result<String> {
-        let root = self.root_dir(t)?;
+    fn create(&self, id: &str) -> Result<String> {
+        let root = self.root_dir(id)?;
         fs::create_dir_all(&self.dir).map_err(|e| fail!("{}: {e}", self.dir.display()))?;
         fs::create_dir(&root).map_err(|e| fail!("cannot create {}: {e}", root.display()))?;
         Ok(root.to_string_lossy().into_owned())
     }
 
-    fn start(&self, t: &Target) -> Result<Vec<String>> {
-        match self.existing_root(t)? {
+    fn start(&self, id: &str) -> Result<Vec<String>> {
+        match self.existing_root(id)? {
             Some(_) => Ok(vec![]),
-            None => Err(fail!("stew {} has no dir on this site", t.id)),
+            None => Err(fail!("stew {id} has no dir on this site")),
         }
     }
 
-    fn stop(&self, t: &Target) -> Result<Vec<String>> {
-        let root = self.root_dir(t)?;
-        Ok(vec![format!(
-            "the host driver stops nothing: processes in {} keep running",
-            root.display()
-        )])
-    }
-
-    fn remove(&self, t: &Target, _force: bool) -> Result<()> {
-        if let Some(root) = self.existing_root(t)? {
+    fn remove(&self, id: &str) -> Result<()> {
+        if let Some(root) = self.existing_root(id)? {
             fs::remove_dir_all(&root)
                 .map_err(|e| fail!("cannot remove {}: {e}", root.display()))?;
         }
         Ok(())
     }
 
-    fn state(&self, t: &Target) -> Result<BoxState> {
-        Ok(match self.existing_root(t)? {
-            Some(_) => BoxState::Running,
-            None => BoxState::Missing,
-        })
+    fn stews(&self) -> Result<BTreeMap<String, String>> {
+        let mut out = BTreeMap::new();
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+            Err(e) => return Err(fail!("{}: {e}", self.dir.display())),
+        };
+        for e in entries.flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                out.insert(e.file_name().to_string_lossy().into_owned(), "up".into());
+            }
+        }
+        Ok(out)
     }
 
-    fn launch(&self, t: &Target, argv: &[String], opts: &ExecOpts) -> Result<Launch> {
+    fn launch(&self, id: &str, argv: &[String], opts: &ExecOpts) -> Result<Launch> {
         let root = self
-            .existing_root(t)?
-            .ok_or_else(|| fail!("stew {} has no dir on this site", t.id))?;
+            .existing_root(id)?
+            .ok_or_else(|| fail!("stew {id} has no dir on this site"))?;
         if argv.is_empty() {
             return Err(fail!("no command"));
         }
@@ -112,7 +102,7 @@ impl Driver for Host {
                 super::check_cwd(c)?;
                 let dir = root.join(c);
                 if !dir.is_dir() {
-                    return Err(fail!("no dir {c} in stew {}", t.id));
+                    return Err(fail!("no dir {c} in stew {id}"));
                 }
                 dir
             }
@@ -120,27 +110,26 @@ impl Driver for Host {
         Ok(Launch {
             argv: argv.to_vec(),
             cwd: Some(cwd),
-            env: self.env(t),
-            path: self.path(),
+            env: self.env(id),
         })
     }
 
-    fn enter(&self, t: &Target) -> Result<Launch> {
+    fn enter(&self, id: &str) -> Result<Launch> {
         // run by the client, so its own SHELL applies
         let sh = ["sh", "-c", "exec \"${SHELL:-sh}\""].map(String::from);
-        self.launch(t, &sh, &ExecOpts::default())
+        self.launch(id, &sh, &ExecOpts::default())
     }
 
     fn exec(
         &self,
-        t: &Target,
+        id: &str,
         argv: &[String],
         stdin: Option<&[u8]>,
         cwd: Option<&str>,
         _no_start: bool,
         timeout: Option<Duration>,
     ) -> Result<Output> {
-        if self.existing_root(t)?.is_none() {
+        if self.existing_root(id)?.is_none() {
             return Ok(Output {
                 status: Status::NoBox,
                 stdout: vec![],
@@ -151,7 +140,7 @@ impl Driver for Host {
             cwd: cwd.map(String::from),
             ..ExecOpts::default()
         };
-        let launch = self.launch(t, argv, &opts)?;
+        let launch = self.launch(id, argv, &opts)?;
         let (code, stdout, stderr) = run(&launch, stdin, timeout)?;
         Ok(Output {
             status: Status::Exited(code),
@@ -160,16 +149,43 @@ impl Driver for Host {
         })
     }
 
-    fn ports(&self, _t: &Target) -> Result<Vec<Port>> {
+    fn exec_site(
+        &self,
+        argv: &[String],
+        stdin: Option<&[u8]>,
+        _no_start: bool,
+        timeout: Option<Duration>,
+    ) -> Result<Output> {
+        if !self.dir.is_dir() {
+            return Ok(Output {
+                status: Status::NoBox,
+                stdout: vec![],
+                stderr: vec![],
+            });
+        }
+        let launch = Launch {
+            argv: argv.to_vec(),
+            cwd: Some(self.dir.clone()),
+            env: vec![],
+        };
+        let (code, stdout, stderr) = run(&launch, stdin, timeout)?;
+        Ok(Output {
+            status: Status::Exited(code),
+            stdout,
+            stderr,
+        })
+    }
+
+    fn base(&self) -> String {
+        self.dir.to_string_lossy().into_owned()
+    }
+
+    fn ports(&self, _id: &str) -> Result<Vec<Port>> {
         Ok(vec![])
     }
 
-    fn root(&self, t: &Target) -> Result<String> {
-        Ok(self.root_dir(t)?.to_string_lossy().into_owned())
-    }
-
-    fn local_remotes(&self) -> LocalRemotes {
-        LocalRemotes::OutsideRoot
+    fn sandbox(&self) -> bool {
+        false
     }
 }
 
@@ -177,39 +193,35 @@ impl Driver for Host {
 mod tests {
     use super::*;
 
-    fn target(id: &str) -> Target {
-        Target {
-            id: id.into(),
-            env: vec![("STEW_TOKEN".into(), "tok".into())],
-        }
-    }
-
     #[test]
     fn lifecycle() {
         let tmp = tempfile::tempdir().unwrap();
-        let h = Host::new(
-            tmp.path().join("stews"),
-            "/run/hub.sock".into(),
-            Some(tmp.path().join("client")),
-        );
-        let t = target("a-k3fq");
-        assert_eq!(h.state(&t).unwrap(), BoxState::Missing);
+        let h = Host::new(tmp.path().join("stews"), "/run/hub.sock".into());
+        let id = "brisk-otter";
+        assert!(h.stews().unwrap().is_empty());
         assert_eq!(
-            h.exec(&t, &["true".into()], None, None, false, None)
+            h.exec_site(&["true".into()], None, true, None)
                 .unwrap()
                 .status,
             Status::NoBox
         );
-        let root = h.create(&t).unwrap();
-        assert!(root.ends_with("stews/a-k3fq"));
-        assert!(h.create(&t).is_err(), "create never reuses a dir");
-        assert_eq!(h.state(&t).unwrap(), BoxState::Running);
+        assert_eq!(
+            h.exec(id, &["true".into()], None, None, false, None)
+                .unwrap()
+                .status,
+            Status::NoBox
+        );
+        let root = h.create(id).unwrap();
+        assert!(root.ends_with("stews/brisk-otter"));
+        assert_eq!(h.root(id).unwrap(), root);
+        assert!(h.create(id).is_err(), "create never reuses a dir");
+        assert_eq!(h.stews().unwrap()[id], "up");
 
         let sh = |s: &str| vec!["sh".to_string(), "-c".into(), s.into()];
         let out = h
             .exec(
-                &t,
-                &sh("pwd; echo $STEW_TOKEN $STEW_HUB $HC_SESSION; echo \"${PATH%%:*}\"; cat"),
+                id,
+                &sh("pwd; echo $STEW_HUB $HC_SESSION; cat"),
                 Some(b"in"),
                 None,
                 true,
@@ -219,39 +231,36 @@ mod tests {
         assert!(out.ok());
         assert_eq!(
             out.stdout(),
-            format!(
-                "{root}\ntok unix:/run/hub.sock stew-a-k3fq\n{}\nin",
-                tmp.path().join("client").display()
-            )
+            format!("{root}\nunix:/run/hub.sock stew-brisk-otter\nin")
         );
+        let out = h.exec_site(&sh("pwd"), None, true, None).unwrap();
+        assert_eq!(out.stdout(), format!("{}\n", h.base()));
 
         // a dir relative to the root, or absolute; never '..'
-        fs::create_dir(tmp.path().join("stews/a-k3fq/sub")).unwrap();
-        let pwd = |cwd| h.exec(&t, &["pwd".into()], None, Some(cwd), false, None);
+        fs::create_dir(tmp.path().join("stews/brisk-otter/sub")).unwrap();
+        let pwd = |cwd| h.exec(id, &["pwd".into()], None, Some(cwd), false, None);
         assert_eq!(pwd("sub").unwrap().stdout(), format!("{root}/sub\n"));
         let abs = tmp.path().to_string_lossy().into_owned();
         assert_eq!(pwd(&abs).unwrap().stdout(), format!("{abs}\n"));
         assert!(pwd("../x").is_err() && pwd("sub/../..").is_err() && pwd("").is_err());
-        assert!(h.ports(&t).unwrap().is_empty());
 
-        assert!(!h.stop(&t).unwrap().is_empty(), "says it stops nothing");
-        h.remove(&t, false).unwrap();
-        assert_eq!(h.state(&t).unwrap(), BoxState::Missing);
-        h.remove(&t, true).unwrap();
+        h.remove(id).unwrap();
+        assert!(h.stews().unwrap().is_empty());
+        h.remove(id).unwrap();
     }
 
     #[test]
     fn refuses_bad_ids_and_symlinks() {
         let tmp = tempfile::tempdir().unwrap();
-        let h = Host::new(tmp.path().to_path_buf(), "/s".into(), None);
-        assert!(h.create(&target("../x")).is_err());
-        assert!(h.create(&target("a/b")).is_err());
+        let h = Host::new(tmp.path().to_path_buf(), "/s".into());
+        assert!(h.create("../x").is_err());
+        assert!(h.create("a/b").is_err());
         // a root that is a symlink is never followed by remove
         let outside = tmp.path().join("outside-keep");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("precious"), "x").unwrap();
         std::os::unix::fs::symlink(&outside, tmp.path().join("l-0000")).unwrap();
-        assert!(h.remove(&target("l-0000"), true).is_err());
+        assert!(h.remove("l-0000").is_err());
         assert!(outside.join("precious").exists());
     }
 }

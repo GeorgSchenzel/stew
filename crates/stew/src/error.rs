@@ -1,6 +1,6 @@
 use std::fmt;
 
-use stew_proto::ErrorKind;
+use crate::proto::ErrorKind;
 
 /// `Fail` exits 1, `Refused` (a safety check said no) exits 2.
 #[derive(Debug)]

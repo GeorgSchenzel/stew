@@ -1,29 +1,21 @@
-//! Drivers put a stew somewhere and isolate it; a site is a named driver with its settings
-//! (`~/.config/stew/config.yaml`, `sites:`). The trait is stew-internal and small on purpose:
-//! everything else (clones, git, the pushed check, the snapshot) is stew's code run through
+//! Drivers place a stew somewhere and isolate it; a site is a named driver with its
+//! settings (`~/.config/stew/config.yaml`, `sites:`). The trait is small on purpose:
+//! everything else (clones, git, the pushed check, the lock) is stew's code run through
 //! `exec`, the same for every driver.
 
 pub mod bento;
 pub mod host;
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use stew_proto::Port;
-
 use crate::config::{DriverKind, Site};
 use crate::error::{Result, fail};
 use crate::paths::Paths;
-
-/// A stew as a driver sees it: its id and the env every process in it gets.
-#[derive(Debug, Clone)]
-pub struct Target {
-    pub id: String,
-    /// Given at `create` (bento keeps it as the cell's env; host adds it to every process).
-    pub env: Vec<(String, String)>,
-}
+use crate::proto::Port;
 
 /// The hc session of a stew's own core, in its env on every site (`HC_SESSION`): stews
 /// sharing a machine (the host, a box) each get a core of their own, which the hub's core
@@ -38,8 +30,6 @@ pub struct Launch {
     pub argv: Vec<String>,
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
-    /// Dirs put before the runner's own `PATH` (host: the in-box client's dir).
-    pub path: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -79,7 +69,7 @@ pub enum Status {
     Exited(i32),
     /// `no_start` and the stew isn't running.
     NotRunning,
-    /// The stew doesn't exist on its site.
+    /// The stew (or the box) doesn't exist on its site.
     NoBox,
 }
 
@@ -106,7 +96,7 @@ impl Output {
         let status = match self.status {
             Status::Exited(c) => format!("exit {c}"),
             Status::NotRunning => "not running".into(),
-            Status::NoBox => "no such box".into(),
+            Status::NoBox => "no such box or cell".into(),
         };
         if err.is_empty() {
             status
@@ -118,94 +108,67 @@ impl Output {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BoxState {
-    Running,
-    Stopped,
-    /// Not on the site.
-    Missing,
-    /// The driver's own word for anything else (bento: `creating`, `unknown`).
-    Other(String),
-}
-
-impl BoxState {
-    pub fn word(&self) -> &str {
-        match self {
-            BoxState::Running => "running",
-            BoxState::Stopped => "stopped",
-            BoxState::Missing => "missing",
-            BoxState::Other(w) => w,
-        }
-    }
-}
-
-/// Which remotes that are local paths survive a `remove` (the pushed check counts only
-/// those): none in a box, those outside the root on the host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LocalRemotes {
-    None,
-    OutsideRoot,
-}
-
-impl LocalRemotes {
-    pub fn word(self) -> &'static str {
-        match self {
-            LocalRemotes::None => "none",
-            LocalRemotes::OutsideRoot => "outside",
-        }
-    }
-}
-
 pub trait Driver: Send + Sync {
     fn kind(&self) -> DriverKind;
-    /// Makes the stew's place and starts it; returns its root.
-    fn create(&self, t: &Target) -> Result<String>;
-    /// Starts it; a running one stays as it is. Warnings.
-    fn start(&self, t: &Target) -> Result<Vec<String>>;
-    /// Stops it. Warnings (a driver that can't stop says so).
-    fn stop(&self, t: &Target) -> Result<Vec<String>>;
-    /// Takes it off the site, everything in it; `force` also when its place is broken
-    /// (bento: a box a killed `create` left `unknown`).
-    fn remove(&self, t: &Target, force: bool) -> Result<()>;
-    /// Its state; an error means the site is unreachable.
-    fn state(&self, t: &Target) -> Result<BoxState>;
+    /// Makes the stew's place (bento: a cell, booting the box); returns its root.
+    fn create(&self, id: &str) -> Result<String>;
+    /// Starts it (bento: boots the box) and makes sure it is there. Warnings.
+    fn start(&self, id: &str) -> Result<Vec<String>>;
+    /// Takes it off the site, everything in it.
+    fn remove(&self, id: &str) -> Result<()>;
+    /// The stews the site has, each with the driver's word for its state (`up`), in one
+    /// call; an error means the site is unreachable. bento lists nothing while its box is
+    /// stopped.
+    fn stews(&self) -> Result<BTreeMap<String, String>>;
     /// The command line that runs `argv` in the root (for `exec`, and the client's own).
-    fn launch(&self, t: &Target, argv: &[String], opts: &ExecOpts) -> Result<Launch>;
+    fn launch(&self, id: &str, argv: &[String], opts: &ExecOpts) -> Result<Launch>;
     /// The command line of an interactive shell in the root.
-    fn enter(&self, t: &Target) -> Result<Launch>;
+    fn enter(&self, id: &str) -> Result<Launch>;
     /// Runs `argv` with `stdin` in `cwd` (relative to the root, or absolute; None: the root)
     /// and waits (at most `timeout`).
     fn exec(
         &self,
-        t: &Target,
+        id: &str,
         argv: &[String],
         stdin: Option<&[u8]>,
         cwd: Option<&str>,
         no_start: bool,
         timeout: Option<Duration>,
     ) -> Result<Output>;
-    /// Its root where it lives (bento: `/workspace/<id>`; host: the dir).
-    fn root(&self, t: &Target) -> Result<String>;
+    /// Runs `argv` in the site's base, outside every stew (bento: in the box's own
+    /// namespace), and waits.
+    fn exec_site(
+        &self,
+        argv: &[String],
+        stdin: Option<&[u8]>,
+        no_start: bool,
+        timeout: Option<Duration>,
+    ) -> Result<Output>;
+    /// The dir that holds the stews' roots where they live (bento: `/workspace`).
+    fn base(&self) -> String;
+    /// A stew's root where it lives (`<base>/<id>`).
+    fn root(&self, id: &str) -> Result<String> {
+        crate::id::check(id)?;
+        Ok(format!("{}/{id}", self.base()))
+    }
     /// Its ports and their URLs, never starting it (host: none).
-    fn ports(&self, t: &Target) -> Result<Vec<Port>>;
-    fn local_remotes(&self) -> LocalRemotes;
+    fn ports(&self, id: &str) -> Result<Vec<Port>>;
+    /// Whether the site is a sandbox (a box): no local path survives a stew there, and every
+    /// session in its HOME is the site's to export.
+    fn sandbox(&self) -> bool;
 }
 
 /// The driver for a site. `hub` is the hub's socket, which the host driver gives its stews
-/// in `STEW_HUB`; `client` the dir of the in-box client, put first on their `PATH`.
-pub fn for_site(site: &Site, paths: &Paths, hub: &str, client: Option<&Path>) -> Box<dyn Driver> {
+/// in `STEW_HUB`.
+pub fn for_site(site: &Site, paths: &Paths, hub: &Path) -> Box<dyn Driver> {
     match site.driver {
-        DriverKind::Bento => Box::new(bento::Bento::new(site.via.as_deref(), site.box_name())),
+        DriverKind::Bento => Box::new(bento::Bento::new("bento", site.box_name())),
         DriverKind::Host => {
             let dir = site
                 .root
                 .as_deref()
                 .map_or_else(|| paths.home.join("projects/stews"), |r| paths.expand(r));
-            Box::new(host::Host::new(
-                dir,
-                hub.to_string(),
-                client.map(Path::to_path_buf),
-            ))
+            Box::new(host::Host::new(dir, hub.to_path_buf()))
         }
     }
 }
@@ -223,34 +186,16 @@ pub fn run(
         .ok_or_else(|| fail!("empty command"))?;
     let mut cmd = Command::new(prog);
     cmd.args(args).envs(launch.env.iter().map(|(k, v)| (k, v)));
-    if let Some(path) = launch.full_path() {
-        cmd.env("PATH", path);
-    }
     if let Some(cwd) = &launch.cwd {
         cmd.current_dir(cwd);
     }
     run_command(cmd, stdin, timeout)
 }
 
-impl Launch {
-    /// `path` before this process's own `PATH`, when there is any.
-    pub fn full_path(&self) -> Option<std::ffi::OsString> {
-        if self.path.is_empty() {
-            return None;
-        }
-        let own = std::env::var_os("PATH").unwrap_or_default();
-        let dirs = self
-            .path
-            .iter()
-            .map(PathBuf::from)
-            .chain(std::env::split_paths(&own));
-        std::env::join_paths(dirs).ok()
-    }
-}
-
 /// Runs `cmd` as `run` does. It runs in a process group of its own: at `timeout` the whole
-/// group is killed (a grandchild, git under `sh`, would otherwise keep the pipes open and the
-/// wait going), and the output is waited for at most a little longer.
+/// group gets SIGTERM (a script's trap cleans up), then SIGKILL two seconds later (a
+/// grandchild, git under `sh`, would otherwise keep the pipes open and the wait going), and
+/// the output is waited for at most a little longer.
 pub fn run_command(
     mut cmd: Command,
     stdin: Option<&[u8]>,
@@ -271,8 +216,23 @@ pub fn run_command(
     let mut child = cmd.spawn().map_err(|e| fail!("cannot run {prog}: {e}"))?;
     let group = child.id() as libc::pid_t;
     let kill_group = || {
-        // SAFETY: a plain syscall on the group this child leads
+        // SAFETY: plain syscalls on the group this child leads
         unsafe { libc::kill(-group, libc::SIGKILL) };
+    };
+    let stop_group = |child: &mut std::process::Child| {
+        // SAFETY: as above
+        unsafe { libc::kill(-group, libc::SIGTERM) };
+        // until the whole group is gone (its subshells' traps too), or the grace is up
+        let grace = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < grace {
+            let _ = child.try_wait();
+            // SAFETY: as above (signal 0 only checks)
+            if unsafe { libc::kill(-group, 0) } != 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        kill_group();
     };
     let reader = |mut pipe: Box<dyn Read + Send>| {
         let (tx, rx) = mpsc::channel();
@@ -299,7 +259,7 @@ pub fn run_command(
             Err(e) => break Err(fail!("waiting for {prog}: {e}")),
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
-            kill_group();
+            stop_group(&mut child);
             let _ = child.kill();
             let _ = child.wait();
             break Err(fail!(
@@ -333,32 +293,9 @@ pub fn run_command(
     Ok((code, out, err))
 }
 
-/// Quotes a word for a POSIX shell (for `via` commands like ssh, which join their
-/// arguments into one shell line).
-pub fn shell_quote(word: &str) -> String {
-    if !word.is_empty()
-        && word
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_./=:@%+,".contains(&b))
-    {
-        word.to_string()
-    } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn quoting() {
-        assert_eq!(shell_quote("abc-1/x"), "abc-1/x");
-        assert_eq!(shell_quote(""), "''");
-        assert_eq!(shell_quote("a b"), "'a b'");
-        assert_eq!(shell_quote("it's"), "'it'\\''s'");
-        assert_eq!(shell_quote("$(x)"), "'$(x)'");
-    }
 
     #[test]
     fn runs_with_stdin_and_timeout() {
@@ -366,7 +303,6 @@ mod tests {
             argv: vec!["sh".into(), "-c".into(), "cat; echo err >&2; exit 3".into()],
             cwd: None,
             env: vec![],
-            path: vec![],
         };
         let (code, out, err) = run(&l, Some(b"hi"), None).unwrap();
         assert_eq!((code, &out[..], &err[..]), (3, &b"hi"[..], &b"err\n"[..]));
@@ -374,7 +310,6 @@ mod tests {
             argv: vec!["sleep".into(), "5".into()],
             cwd: None,
             env: vec![],
-            path: vec![],
         };
         let t = Instant::now();
         assert!(run(&slow, None, Some(Duration::from_millis(200))).is_err());
@@ -384,7 +319,6 @@ mod tests {
             argv: vec!["sh".into(), "-c".into(), "sleep 30 & sleep 30".into()],
             cwd: None,
             env: vec![],
-            path: vec![],
         };
         let t = Instant::now();
         assert!(run(&held, None, Some(Duration::from_millis(300))).is_err());
@@ -393,7 +327,6 @@ mod tests {
             argv: vec!["sh".into(), "-c".into(), "sleep 30 & echo done".into()],
             cwd: None,
             env: vec![],
-            path: vec![],
         };
         let t = Instant::now();
         let (code, out, _) = run(&bg, None, Some(Duration::from_millis(500))).unwrap();
@@ -403,7 +336,6 @@ mod tests {
             argv: vec!["sh".into(), "-c".into(), "kill -9 $$".into()],
             cwd: None,
             env: vec![],
-            path: vec![],
         };
         assert_eq!(run(&kill, None, None).unwrap().0, 137);
     }

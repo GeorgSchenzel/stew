@@ -1,0 +1,407 @@
+//! The core on the host driver against scratch remotes: `new` (placed and backlog), the lock
+//! hook, `up`/`down` and back, `down` refusing unpushed work, `add`, and the protocol
+//! version. The hub's hc core is not running here: connecting a stew is a warning.
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+
+use common::World;
+use stew::proto::{Call, ErrorKind, Reply, Request};
+
+fn today() -> String {
+    let out = std::process::Command::new("date")
+        .args(["-u", "+%F"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// The files on a stew's notes branch.
+fn tree(w: &World, id: &str) -> Vec<String> {
+    let names = w.git(
+        &w.notes,
+        &["ls-tree", "--name-only", &format!("refs/heads/stew/{id}")],
+    );
+    names.lines().map(String::from).collect()
+}
+
+fn head(w: &World, dir: &Path) -> String {
+    w.git(dir, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn new_placed_and_backlog() {
+    let w = World::new("");
+    let a = w.env.remote("a", &["main", "dev"], "dev");
+    let a_url = a.to_str().unwrap();
+    let day = today();
+
+    // placed, with a title and a repo: on its default branch, the hook in place
+    let id = w.new_stew(&[a_url, "--title", "Port: it's forwarding"]);
+    let (one, two) = id.split_once('-').unwrap();
+    assert!(
+        one.bytes().all(|b| b.is_ascii_lowercase()) && !two.contains('-'),
+        "{id}"
+    );
+    assert_eq!(
+        w.file(&id, "stew.yaml").unwrap(),
+        "state: active\ntitle: 'Port: it''s forwarding'\n"
+    );
+    assert_eq!(w.file(&id, "LOG.md").unwrap(), format!("- {day} created\n"));
+    let dev = w.git(&a, &["rev-parse", "dev"]);
+    assert_eq!(
+        w.file(&id, "stew.lock").unwrap(),
+        format!("- name: 'a'\n  remote: '{a_url}'\n  branch: 'dev'\n  commit: '{dev}'\n")
+    );
+    assert_eq!(tree(&w, &id), ["LOG.md", "stew.lock", "stew.yaml"]);
+    let root = w.root(&id);
+    assert_eq!(w.git(&root.join("a"), &["branch", "--show-current"]), "dev");
+    assert_eq!(
+        w.git(&root.join("notes"), &["branch", "--show-current"]),
+        format!("stew/{id}")
+    );
+    let hooks = w.git(&root.join("notes"), &["config", "core.hooksPath"]);
+    assert!(hooks.ends_with("notes/.git/stew-hooks"), "{hooks}");
+    assert!(Path::new(&hooks).join("pre-commit").is_file());
+    assert_eq!(w.sh(&root.join("notes"), "git status --porcelain"), "");
+    assert_eq!(w.placed()[&id]["site"], "t");
+
+    // backlog, nothing else: only the branch, `state: backlog`, no title, no lock
+    let bare = w.new_stew(&["--backlog"]);
+    assert_eq!(w.file(&bare, "stew.yaml").unwrap(), "state: backlog\n");
+    assert_eq!(tree(&w, &bare), ["LOG.md", "stew.yaml"]);
+    assert!(!w.root(&bare).exists());
+    assert!(w.placed().get(&bare).is_none());
+
+    // backlog with a repo: the first lock from the remote, no clone anywhere
+    let planned = w.new_stew(&["--backlog", "--title", "Later", a_url]);
+    assert_eq!(
+        w.file(&planned, "stew.yaml").unwrap(),
+        "state: backlog\ntitle: 'Later'\n"
+    );
+    assert!(w.file(&planned, "stew.lock").unwrap().contains(&dev));
+    assert!(!w.root(&planned).exists());
+
+    // with a brief, from inside a stew: `from` is the caller's
+    let brief = w.env.base.join("brief.md");
+    fs::write(&brief, "Do the thing.\n").unwrap();
+    let r = w.stew_in(
+        &["new", "--backlog", "--brief", brief.to_str().unwrap()],
+        &root.join("a"),
+        None,
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let child = r.stdout.trim();
+    assert_eq!(
+        w.file(child, "stew.yaml").unwrap(),
+        format!("state: backlog\nfrom: {id}\n")
+    );
+    assert_eq!(
+        w.file(child, "LOG.md").unwrap(),
+        format!("- {day} created from {id}\n")
+    );
+    assert_eq!(w.file(child, "BRIEF.md").unwrap(), "Do the thing.\n");
+
+    // what is refused before anything is made
+    let before = w.git(&w.notes, &["for-each-ref"]);
+    for args in [
+        &["new", "--backlog", "--site", "t2"][..],
+        &["new", "/nowhere/x.git"],
+        &["new", "unknown-name"],
+        &["new", "--site", "nope"],
+        &["new", a_url, a_url],
+    ] {
+        let r = w.stew(args);
+        assert_ne!(r.code, 0, "{args:?} must fail");
+    }
+    assert_eq!(w.git(&w.notes, &["for-each-ref"]), before);
+}
+
+/// Every notes commit records the clones beside `notes/` as they are: branch and commit,
+/// no branch when detached, a clone made by hand too; with `commit -a` as well.
+#[test]
+fn the_lock_hook() {
+    let w = World::new("");
+    let a = w.env.remote("a", &["main"], "main");
+    let b = w.env.remote("b", &["main"], "main");
+    let id = w.new_stew(&[a.to_str().unwrap()]);
+    let root = w.root(&id);
+    let notes = root.join("notes");
+    let lock = || w.git(&notes, &["show", "HEAD:stew.lock"]) + "\n";
+
+    w.sh(
+        &root,
+        "cd a && git switch -qc feature && echo x > x && git add x && git commit -qm x",
+    );
+    w.sh(
+        &notes,
+        "echo plan > PLAN.md && git add PLAN.md && git commit -qm plan",
+    );
+    let a_head = head(&w, &root.join("a"));
+    assert_eq!(
+        lock(),
+        format!(
+            "- name: 'a'\n  remote: '{}'\n  branch: 'feature'\n  commit: '{a_head}'\n",
+            a.display()
+        )
+    );
+    assert_eq!(w.sh(&notes, "git status --porcelain"), "");
+
+    // detached, and a clone made by hand
+    w.sh(&root, "git -C a switch -q --detach");
+    w.git(&root, &["clone", "-q", b.to_str().unwrap(), "b"]);
+    w.sh(&notes, "echo more >> PLAN.md && git commit -qam more");
+    let b_head = head(&w, &root.join("b"));
+    assert_eq!(
+        lock(),
+        format!(
+            "- name: 'a'\n  remote: '{}'\n  commit: '{a_head}'\n- name: 'b'\n  remote: '{}'\n  branch: 'main'\n  commit: '{b_head}'\n",
+            a.display(),
+            b.display()
+        )
+    );
+    assert_eq!(w.sh(&notes, "git status --porcelain"), "");
+    // the hook never runs into what is beside notes/: a's own refs are untouched
+    assert_eq!(head(&w, &root.join("a")), a_head);
+}
+
+#[test]
+fn up_down_up_rebuilds_from_the_lock() {
+    let w = World::new("");
+    let a = w.env.remote("a", &["main"], "main");
+    let id = w.new_stew(&[a.to_str().unwrap(), "--title", "Round trip"]);
+    let root = w.root(&id);
+
+    // work on a branch of its own, pushed; notes pushed
+    w.sh(
+        &root,
+        "cd a && git switch -qc feat && echo 1 > f && git add f && git commit -qm f && git push -q -u origin feat",
+    );
+    w.sh(
+        &root.join("notes"),
+        "echo n > n.md && git add n.md && git commit -qm n && git push -q",
+    );
+    let r = w.ok(&["down", &id]);
+    assert!(!root.exists(), "{}", r.stderr);
+    assert!(w.placed().get(&id).is_none());
+    assert!(w.file(&id, "stew.lock").unwrap().contains("branch: 'feat'"));
+    // its stew.yaml is people's: never written again
+    assert_eq!(
+        w.file(&id, "stew.yaml").unwrap(),
+        "state: active\ntitle: 'Round trip'\n"
+    );
+
+    // the branch moved on its remote meanwhile: its head wins over the locked commit
+    let other = w.env.base.join("other");
+    w.git(
+        &w.env.base,
+        &[
+            "clone",
+            "-q",
+            "-b",
+            "feat",
+            a.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    w.sh(
+        &other,
+        "echo 2 > g && git add g && git commit -qm g && git push -q",
+    );
+    let feat = w.git(&a, &["rev-parse", "feat"]);
+    let r = w.ok(&["up", &id]);
+    assert_eq!(
+        w.git(&root.join("a"), &["branch", "--show-current"]),
+        "feat"
+    );
+    assert_eq!(head(&w, &root.join("a")), feat, "{}", r.stderr);
+    assert!(root.join("notes/n.md").is_file());
+    assert!(
+        w.git(&root.join("notes"), &["config", "core.hooksPath"])
+            .ends_with("stew-hooks")
+    );
+    assert_eq!(w.placed()[&id]["site"], "t");
+
+    // up again: placed already, only reconnected; elsewhere: refused
+    w.ok(&["up", &id]);
+    let r = w.stew(&["up", &id, "--site", "t2"]);
+    assert_ne!(r.code, 0);
+    assert!(r.stderr.contains("placed on t"), "{}", r.stderr);
+
+    // a lock branch gone from the remote: the default branch, with a warning; a detached
+    // HEAD comes back at its commit; on another site
+    let main_head = w.git(&a, &["rev-parse", "main"]);
+    w.sh(
+        &root,
+        "git -C a switch -q --detach origin/main && git -C a branch -q -D feat",
+    );
+    w.git(
+        &root,
+        &["clone", "-q", "-b", "feat", a.to_str().unwrap(), "a2"],
+    );
+    w.sh(
+        &root,
+        "git -C notes commit -q --allow-empty -m lock && git -C notes push -q",
+    );
+    w.ok(&["down", &id]);
+    w.git(&a, &["branch", "-D", "feat"]);
+    let r = w.ok(&["up", &id, "--site", "t2"]);
+    let root2 = w.env.base.join("stews2").join(&id);
+    assert!(r.stderr.contains("a2: branch feat is gone"), "{}", r.stderr);
+    assert_eq!(head(&w, &root2.join("a2")), main_head);
+    assert_eq!(
+        w.git(&root2.join("a2"), &["branch", "--show-current"]),
+        "main"
+    );
+    assert_eq!(head(&w, &root2.join("a")), main_head);
+    assert_eq!(w.git(&root2.join("a"), &["branch", "--show-current"]), "");
+    assert_eq!(w.placed()[&id]["site"], "t2");
+
+    // no such stew; an old branch without `state:` is not one
+    assert_ne!(w.stew(&["up", "no-such"]).code, 0);
+    let old = w.env.base.join("old");
+    w.sh(
+        &w.env.base,
+        &format!(
+            "git init -q {o} && cd {o} && printf 'id: old-k3fq\\ntitle: Old\\n' > stew.yaml && git add . && git commit -qm old && git push -q {n} HEAD:refs/heads/stew/old-k3fq",
+            o = old.display(),
+            n = w.notes.display()
+        ),
+    );
+    let r = w.stew(&["up", "old-k3fq"]);
+    assert!(r.stderr.contains("no `state:`"), "{}", r.stderr);
+}
+
+/// `down` refuses whatever it would lose and leaves the stew placed; `--force` takes it
+/// down anyway. The last lock is committed and pushed by `down` itself.
+#[test]
+fn down_refuses_unpushed_work() {
+    let w = World::new("");
+    let a = w.env.remote("a", &["main"], "main");
+    let id = w.new_stew(&[a.to_str().unwrap()]);
+    let root = w.root(&id);
+    for (script, expect) in [
+        (
+            "echo x > a/new",
+            "a: uncommitted changes or untracked files",
+        ),
+        (
+            "cd a && echo x > y && git add y && git commit -qm y",
+            "a: branch main has 1 commit(s) on no remote",
+        ),
+        (
+            "cd notes && echo x > y && git add y && git commit -qm y",
+            "notes: branch stew/",
+        ),
+        ("echo x > stray", "stray: not in a repo"),
+    ] {
+        w.sh(&root, script);
+        let r = w.stew(&["down", &id]);
+        assert_eq!(r.code, 2, "{script}: {}", r.stderr);
+        assert!(r.stderr.contains(expect), "{script}: {}", r.stderr);
+        assert!(root.join("a").exists() && w.placed().get(&id).is_some());
+        // put right: everything pushed (or gone)
+        w.sh(
+            &root,
+            "rm -f a/new stray; (cd a && git push -q origin main); (cd notes && git push -q)",
+        );
+    }
+    // a clean stew goes; a commit since the last notes push is locked by `down`
+    w.sh(
+        &root,
+        "cd a && git switch -qc late && git push -q -u origin late",
+    );
+    w.ok(&["down", &id]);
+    let lock = w.file(&id, "stew.lock").unwrap();
+    assert!(lock.contains("branch: 'late'"), "{lock}");
+    let subject = w.git(
+        &w.notes,
+        &["log", "-1", "--format=%s", &format!("stew/{id}")],
+    );
+    assert_eq!(subject, "stew: lock");
+
+    // --force: what is lost is said
+    w.ok(&["up", &id]);
+    w.sh(&root, "echo x > a/lost");
+    let r = w.ok(&["down", "--force", &id]);
+    assert!(r.stderr.contains("lost (--force)"), "{}", r.stderr);
+    assert!(!root.exists());
+    // not placed: nothing to take down
+    assert_ne!(w.stew(&["down", &id]).code, 0);
+}
+
+/// `add` by URL and by the name of a repo some stew's lock has; from the host with an id,
+/// in a stew without.
+#[test]
+fn add_by_url_and_name() {
+    let w = World::new("");
+    let a = w.env.remote("a", &["main"], "main");
+    let x = w.env.remote("x/app", &["main"], "main");
+    let y = w.env.remote("y/app", &["main"], "main");
+    // used repos: a, x/app and y/app, from the locks of backlog stews
+    w.new_stew(&["--backlog", a.to_str().unwrap(), x.to_str().unwrap()]);
+    w.new_stew(&["--backlog", y.to_str().unwrap()]);
+    let id = w.new_stew(&[]);
+    let root = w.root(&id);
+
+    w.ok(&["add", &id, "a"]);
+    assert_eq!(
+        w.git(&root.join("a"), &["remote", "get-url", "origin"]),
+        a.to_str().unwrap()
+    );
+    let r = w.stew(&["add", &id, "app"]);
+    assert!(r.stderr.contains("give owner/name"), "{}", r.stderr);
+    w.ok(&["add", &id, "x/app"]);
+    assert_eq!(
+        w.git(&root.join("app"), &["remote", "get-url", "origin"]),
+        x.to_str().unwrap()
+    );
+    let r = w.stew(&["add", &id, "nothing"]);
+    assert!(r.stderr.contains("give its URL"), "{}", r.stderr);
+    // in the stew: its own, by URL
+    let b = w.env.remote("b", &["main"], "main");
+    let r = w.stew_in(&["add", b.to_str().unwrap()], &root.join("notes"), None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(root.join("b/README").is_file());
+    // a dir taken, a stew not placed
+    assert_ne!(w.stew(&["add", &id, b.to_str().unwrap()]).code, 0);
+    assert_ne!(w.stew(&["add", "not-placed", "a"]).code, 0);
+    // outside any stew, no id: which stew?
+    let r = w.stew(&["add", "a"]);
+    assert!(r.stderr.contains("which stew"), "{}", r.stderr);
+}
+
+/// A request of another protocol version is refused, saying to rebuild.
+#[test]
+fn other_protocol_versions_are_refused() {
+    let w = World::new("");
+    use std::io::{BufRead, BufReader, Write};
+    let conn = std::os::unix::net::UnixStream::connect(&w.socket).unwrap();
+    (&conn)
+        .write_all(b"{\"version\":6,\"call\":\"status\"}\n")
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(&conn).read_line(&mut line).unwrap();
+    let reply: Reply = serde_json::from_str(&line).unwrap();
+    match reply {
+        Reply::Error { kind, message } => {
+            assert_eq!(kind, ErrorKind::Refused);
+            assert!(message.contains("rebuild"), "{message}");
+        }
+        r => panic!("not refused: {r:?}"),
+    }
+    // this build's own: answered
+    let req = Request::new(Call::Down {
+        id: "no-such".into(),
+        force: false,
+    });
+    match stew::proto::call_with(&w.socket, &req, |_| {}).unwrap() {
+        Reply::Error { kind, message } => {
+            assert_eq!(kind, ErrorKind::Fail);
+            assert!(message.contains("not placed"), "{message}");
+        }
+        r => panic!("{r:?}"),
+    }
+}

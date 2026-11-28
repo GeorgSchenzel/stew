@@ -1,27 +1,29 @@
-# Sessions export, run in a stew's root through the driver's exec (stew's code, the same for
-# every driver), with each agent's own tools:
-#   sh -c "$script" stew list          what there is, then DONE
+# Sessions export, run on a site in the dir that holds its stews (the base: `/workspace` in
+# a box), outside every stew, through the driver's exec_site, with each agent's own tools:
+#   sh -c "$script" stew list <scope>  what there is, then DONE
 #   sh -c "$script" stew send <wanted  the wanted sessions' contents, then DONE
+# scope: `all` (every session in this HOME: a box) or `base` (claude's sessions that ran in
+# the base or below: a host, whose HOME has more than stews).
 # list prints
-#   R <root>                                     the root (physical path)
-#   C <file> <sha256> <cwd>                      a claude session jsonl whose first cwd is
-#                                                the root or below it
+#   R <base>                                     the base (physical path)
+#   C <file> <sha256> <cwd>                      a claude session jsonl and its first cwd
 #   V opencode <version>
 #   O <dir> <n> + n bytes + newline              `opencode session list --format json` run
-#                                                in the root (.) and in each clone (<dir>)
+#                                                in <dir> (relative to the base): the base,
+#                                                each stew's root, and one clone of each
+#                                                repo (a list names its project's sessions)
 #   E <message>                                  something that could not be listed
 # send reads `C <file>` and `O <dir> <session>` lines and prints for each
 #   F C <file> <n> + n bytes + newline           the file as it is now
 #   F O <session> <n> + n bytes + newline        `opencode session export <session>`
-#   E <message>
-# Fields are tab-separated. Nothing is written in the root: temporary files go to mktemp.
+#   N <file or session> <message>                what could not be sent
+# Fields are tab-separated. Nothing is written in the base: temporary files go to mktemp.
 set -u
 export GIT_TERMINAL_PROMPT=0
 tab=$(printf '\t')
 nl='
 '
-root=$(pwd -P)
-here=$(pwd)
+base=$(pwd -P)
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 
@@ -33,15 +35,12 @@ emit() {
 	printf '\n'
 }
 
-err() {
-	printf 'E\t%s\n' "$(printf '%s' "$*" | tr '\t\n' '  ')"
+oneline() {
+	printf '%s' "$*" | tr '\t\n' '  '
 }
 
-ours() {
-	case $1 in
-	"$root" | "$root"/* | "$here" | "$here"/*) return 0 ;;
-	esac
-	return 1
+err() {
+	printf 'E\t%s\n' "$(oneline "$*")"
 }
 
 # opencode in its own private server (--standalone): no background service is left behind
@@ -51,24 +50,28 @@ oc() {
 
 case ${1:-} in
 list)
-	printf 'R\t%s\n' "$root"
+	scope=${2:-base}
+	printf 'R\t%s\n' "$base"
 	# claude: ~/.claude/projects/<the dir, every non-alphanumeric a dash>/<session>.jsonl
 	cdir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects
-	e1=$(printf '%s' "$root" | sed 's/[^A-Za-z0-9]/-/g')
-	e2=$(printf '%s' "$here" | sed 's/[^A-Za-z0-9]/-/g')
+	enc=$(printf '%s' "$base" | sed 's/[^A-Za-z0-9]/-/g')
 	if [ -d "$cdir" ]; then
 		for d in "$cdir"/*; do
 			[ -d "$d" ] && [ ! -L "$d" ] || continue
-			case ${d##*/} in
-			"$e1" | "$e1"-* | "$e2" | "$e2"-*) ;;
-			*) continue ;;
-			esac
+			if [ "$scope" = base ]; then
+				case ${d##*/} in
+				"$enc" | "$enc"-*) ;;
+				*) continue ;;
+				esac
+			fi
 			for f in "$d"/*.jsonl; do
 				[ -f "$f" ] && [ ! -L "$f" ] || continue
 				case $f in *"$tab"* | *"$nl"*) continue ;; esac
 				# the encoding is lossy (dir-a and dir/a look the same): the cwd decides
 				cwd=$(grep -m1 -o '"cwd":"[^"]*"' "$f" | sed 's/^"cwd":"//; s/"$//')
-				ours "$cwd" || continue
+				if [ "$scope" = base ]; then
+					case $cwd in "$base" | "$base"/*) ;; *) continue ;; esac
+				fi
 				sum=$(sha256sum <"$f") || {
 					err "cannot read $f"
 					continue
@@ -80,12 +83,28 @@ list)
 	if command -v opencode >/dev/null 2>&1; then
 		v=$(opencode --version 2>/dev/null | head -n 1)
 		printf 'V\topencode\t%s\n' "$v"
-		for d in . */; do
-			d=${d%/}
-			if [ "$d" != . ]; then
-				[ -d "$d" ] && [ ! -L "$d" ] && [ -e "$d/.git" ] || continue
-				case $d in *"$tab"* | *"$nl"*) continue ;; esac
-			fi
+		# the base and each stew's root (no repo: one project), and a clone per repo (its
+		# first commit names its project)
+		dirs=.
+		seen=""
+		for r in */; do
+			r=${r%/}
+			[ -d "$r" ] && [ ! -L "$r" ] || continue
+			case $r in *"$tab"* | *"$nl"*) continue ;; esac
+			dirs="$dirs$nl$r"
+			for c in "$r"/*/; do
+				c=${c%/}
+				[ -d "$c" ] && [ ! -L "$c" ] && [ -e "$c/.git" ] || continue
+				case $c in *"$tab"* | *"$nl"*) continue ;; esac
+				first=$(git -C "$c" rev-list --max-parents=0 HEAD 2>/dev/null | tail -n 1)
+				if [ -n "$first" ]; then
+					case $seen$nl in *"$nl$first$nl"*) continue ;; esac
+					seen="$seen$nl$first"
+				fi
+				dirs="$dirs$nl$c"
+			done
+		done
+		printf '%s\n' "$dirs" | while IFS= read -r d; do
 			if (cd "$d" && oc session list --format json -n 1000000) >"$tmp/l" 2>"$tmp/e"; then
 				emit "O$tab$d" "$tmp/l"
 			else
@@ -102,14 +121,14 @@ send)
 			if [ -f "$a" ] && [ ! -L "$a" ] && cp "$a" "$tmp/x" 2>"$tmp/e"; then
 				emit "F${tab}C$tab$a" "$tmp/x"
 			else
-				err "cannot read $a"
+				printf 'N\t%s\t%s\n' "$a" "cannot read it: $(oneline "$(tail -n 3 "$tmp/e" 2>/dev/null)")"
 			fi
 			;;
 		O)
 			if (cd "$a" && oc session export "$b") >"$tmp/x" 2>"$tmp/e"; then
 				emit "F${tab}O$tab$b" "$tmp/x"
 			else
-				err "opencode session export $b in $a failed: $(tail -n 3 "$tmp/e")"
+				printf 'N\t%s\t%s\n' "$b" "opencode session export in $a failed: $(oneline "$(tail -n 3 "$tmp/e")")"
 			fi
 			;;
 		*) err "bad request line: $kind" ;;
@@ -117,7 +136,7 @@ send)
 	done
 	;;
 *)
-	err "usage: list | send"
+	err "usage: list <all|base> | send"
 	exit 2
 	;;
 esac

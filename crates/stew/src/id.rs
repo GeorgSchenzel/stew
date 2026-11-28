@@ -1,5 +1,6 @@
-//! Stew ids: `<slug>-<rand4>`, e.g. `port-forwarding-k3fq`. Lowercase, ≤32 chars, never
-//! `t<digits>` (hc's terminal ids), so an id is also the hc machine name and the dir name.
+//! Stew ids: two random words joined by a dash (`brisk-otter`), from an embedded list of
+//! short common words, easy to say and to dictate. Lowercase, never `t<digits>` (hc's
+//! terminal ids), so an id is also the hc machine name, the cell's and the dir's name.
 
 use std::fs::File;
 use std::io::Read;
@@ -7,56 +8,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{Result, fail};
 
-/// The longest slug part of an id.
-const SLUG_MAX: usize = 24;
+/// The words ids are made of: 3 to 8 lowercase letters each.
+const WORDS: &str = include_str!("words.txt");
 
-/// The title's slug: lowercase ASCII letters and digits, everything else one dash, cut
-/// to ~24 chars (at a dash when one is near the end). `stew` when nothing is left.
-pub fn slug(title: &str) -> String {
-    let mut s = String::new();
-    for c in title.chars().flat_map(char::to_lowercase) {
-        if c.is_ascii_alphanumeric() {
-            s.push(c);
-        } else if !s.is_empty() && !s.ends_with('-') {
-            s.push('-');
-        }
-    }
-    if s.len() > SLUG_MAX {
-        s.truncate(SLUG_MAX);
-        if let Some(i) = s.rfind('-').filter(|&i| i >= SLUG_MAX * 2 / 3) {
-            s.truncate(i);
-        }
-    }
-    let s = s.trim_end_matches('-');
-    if s.is_empty() {
-        "stew".into()
-    } else {
-        s.into()
-    }
-}
-
-/// A fresh id for a title.
-pub fn new_id(title: &str) -> Result<String> {
-    const ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    let suffix: String = random_bytes(4)?
-        .iter()
-        .map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char)
-        .collect();
-    Ok(format!("{}-{suffix}", slug(title)))
-}
-
-/// An id's random part, its short form (`k3fq`); no two tracked stews share one.
-pub fn suffix(id: &str) -> &str {
-    id.rsplit_once('-').map_or(id, |(_, s)| s)
-}
-
-/// A caller's argument that names a stew by its short form: four lowercase letters or
-/// digits (a full id always has a dash).
-pub fn is_short(arg: &str) -> bool {
-    arg.len() == 4
-        && arg
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+/// A fresh id.
+pub fn new_id() -> Result<String> {
+    let words: Vec<&str> = WORDS.split_whitespace().collect();
+    let r = random_bytes(8)?;
+    let pick = |b: &[u8]| {
+        let n = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
+        words[n % words.len()]
+    };
+    Ok(format!("{}-{}", pick(&r[..4]), pick(&r[4..])))
 }
 
 /// Checks an id given by a caller (it becomes a branch, a dir and an hc machine name).
@@ -85,26 +48,12 @@ pub fn random_bytes(n: usize) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// A random hex token (box tokens).
-pub fn token() -> Result<String> {
-    Ok(random_bytes(16)?
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
-}
-
 /// Today in UTC, `YYYY-MM-DD`.
 pub fn today() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     date(secs)
-}
-
-/// The UTC date and minute of a unix time, `YYYY-MM-DD HH:MM`.
-pub fn minute(secs: i64) -> String {
-    let s = secs.rem_euclid(86_400);
-    format!("{} {:02}:{:02}", date(secs), s / 3600, s % 3600 / 60)
 }
 
 /// The UTC date of a unix time (Howard Hinnant's civil-from-days).
@@ -126,37 +75,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slugs() {
-        assert_eq!(slug("Port forwarding"), "port-forwarding");
-        assert_eq!(slug("  fix: the `ls` --all bug!  "), "fix-the-ls-all-bug");
-        assert_eq!(slug("Ünïcode wins"), "n-code-wins");
-        assert_eq!(slug("!!!"), "stew");
-        assert_eq!(slug("t12"), "t12");
-        assert_eq!(
-            slug("a very long title that keeps going on"),
-            "a-very-long-title-that"
-        );
-        assert_eq!(
-            slug("abcdefghijklmnopqrstuvwxyz0123"),
-            "abcdefghijklmnopqrstuvwx"
-        );
-        assert!(slug("x".repeat(100).as_str()).len() <= SLUG_MAX);
+    fn words() {
+        let words: Vec<&str> = WORDS.split_whitespace().collect();
+        assert!(words.len() >= 1000, "{}", words.len());
+        let unique: std::collections::BTreeSet<&str> = words.iter().copied().collect();
+        assert_eq!(unique.len(), words.len(), "a word twice");
+        for w in &words {
+            assert!(
+                (3..=8).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_lowercase()),
+                "{w}"
+            );
+        }
     }
 
     #[test]
     fn ids() {
-        for title in [
-            "test",
-            "a very long title that keeps going on and on",
-            "t1",
-            "...",
-        ] {
-            let id = new_id(title).unwrap();
+        for _ in 0..50 {
+            let id = new_id().unwrap();
             check(&id).unwrap();
-            assert!(id.len() <= 32, "{id}");
-            assert_eq!(id.len(), slug(title).len() + 5);
+            let (a, b) = id.split_once('-').unwrap();
+            assert!(WORDS.split_whitespace().any(|w| w == a) && !b.contains('-'));
         }
-        assert_ne!(new_id("x").unwrap(), new_id("x").unwrap());
+        assert_ne!(new_id().unwrap(), new_id().unwrap());
         for bad in [
             "",
             "T-abcd",
@@ -165,21 +105,12 @@ mod tests {
             "-a",
             "a-",
             "a--b",
+            "a/b",
             &"a".repeat(33),
         ] {
             assert!(check(bad).is_err(), "{bad}");
         }
-        check("t1-abcd").unwrap();
-    }
-
-    #[test]
-    fn short_forms() {
-        assert_eq!(suffix("port-forwarding-k3fq"), "k3fq");
-        assert_eq!(suffix(&new_id("x y").unwrap()).len(), 4);
-        assert!(is_short("k3fq"));
-        for no in ["k3f", "k3fqx", "K3FQ", "x-k3", "t-ehzh"] {
-            assert!(!is_short(no), "{no}");
-        }
+        check("brisk-otter").unwrap();
     }
 
     #[test]
@@ -188,9 +119,5 @@ mod tests {
         assert_eq!(date(1_763_078_400), "2025-11-14");
         assert_eq!(date(951_782_400), "2000-02-29");
         assert_eq!(date(1_798_675_200), "2026-12-31");
-        assert_eq!(
-            minute(1_798_675_200 + 9 * 3600 + 7 * 60 + 59),
-            "2026-12-31 09:07"
-        );
     }
 }

@@ -21,10 +21,8 @@
     in
     {
       packages = forAll (pkgs: rec {
-        # the hub's daemon and the host CLI
+        # the hub's daemon and the CLI, on the host and in boxes (a bento tool)
         stew = pkgs.callPackage ./nix/package.nix { };
-        # the in-box client, installed as `stew` (a bento tool)
-        stew-box = pkgs.callPackage ./nix/package.nix { box = true; };
         default = stew;
       } // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         # the agent runtime (the hub's core, `stew-hc.service`, and every box's)

@@ -315,27 +315,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
- "stew-proto",
  "tempfile",
-]
-
-[[package]]
-name = "stew-box"
-version = "0.1.0"
-dependencies = [
- "clap",
- "serde",
- "serde_json",
- "serde_yaml",
- "stew-proto",
-]
-
-[[package]]
-name = "stew-proto"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]
