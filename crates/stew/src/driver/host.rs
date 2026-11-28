@@ -61,6 +61,37 @@ impl Driver for Host {
         }
     }
 
+    /// Stops nothing (no cell to stop on a host): says which processes work in the root
+    /// (by their cwd, from /proc), since what they change from here on is lost.
+    fn stop(&self, id: &str) -> Result<Vec<String>> {
+        let Some(root) = self.existing_root(id)? else {
+            return Ok(vec![]);
+        };
+        let root = root.canonicalize().unwrap_or(root);
+        let mut pids: Vec<String> = fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .bytes()
+                    .all(|b| b.is_ascii_digit())
+            })
+            .filter(|e| fs::read_link(e.path().join("cwd")).is_ok_and(|c| c.starts_with(&root)))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        if pids.is_empty() {
+            return Ok(vec![]);
+        }
+        pids.sort_by_key(|p| p.parse::<u64>().unwrap_or(0));
+        Ok(vec![format!(
+            "processes still run in {} (pids {}): the host driver stops nothing, and what they change from here on is lost",
+            root.display(),
+            pids.join(" ")
+        )])
+    }
+
     fn remove(&self, id: &str) -> Result<()> {
         if let Some(root) = self.existing_root(id)? {
             fs::remove_dir_all(&root)

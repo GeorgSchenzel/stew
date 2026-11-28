@@ -113,6 +113,9 @@ pub trait Driver: Send + Sync {
     fn create(&self, id: &str) -> Result<String>;
     /// Starts it (bento: boots the box) and makes sure it is there. Warnings.
     fn start(&self, id: &str) -> Result<Vec<String>>;
+    /// Stops everything that runs in it; the place stays and can be used again at once
+    /// (bento: `cell stop`). Warnings (the host driver stops nothing, and says what runs).
+    fn stop(&self, id: &str) -> Result<Vec<String>>;
     /// Takes it off the site, everything in it.
     fn remove(&self, id: &str) -> Result<()>;
     /// The stews the site has, each with the driver's word for its state (`up`), in one

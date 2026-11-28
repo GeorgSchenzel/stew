@@ -333,6 +333,25 @@ fn down_refuses_unpushed_work() {
     );
     assert_eq!(subject, "stew: lock");
 
+    // on a host nothing is stopped: what still runs in the root is said
+    w.ok(&["up", &id]);
+    let mut running = common::Kid(
+        std::process::Command::new("sleep")
+            .arg("60")
+            .current_dir(&root)
+            .spawn()
+            .unwrap(),
+    );
+    let r = w.ok(&["down", &id]);
+    assert!(
+        r.stderr
+            .contains(&format!("processes still run in {}", root.display()))
+            && r.stderr.contains(&running.0.id().to_string()),
+        "{}",
+        r.stderr
+    );
+    let _ = running.0.kill();
+
     // --force: what is lost is said
     w.ok(&["up", &id]);
     w.sh(&root, "echo x > a/lost");

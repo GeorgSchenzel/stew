@@ -382,6 +382,18 @@ impl Hub {
             }
             warnings.push(format!("{e} (--force)"));
         }
+        // and whatever else runs in it (a `claude` started in a shell, a dev server): in a
+        // box its cell is stopped, so nothing writes while it is checked and removed
+        match driver.stop(id) {
+            Ok(w) => warnings.extend(w),
+            Err(e) if force => warnings.push(format!("{e} (--force)")),
+            Err(e) => {
+                return Err(undo(
+                    &mut warnings,
+                    Error::Refused(format!("{e}, nothing taken down (--force anyway)")),
+                ));
+            }
+        }
         // the site's sessions, its own among them (fail-closed: they stay in the box's
         // HOME, but an export that fails now may fail for good)
         progress(&format!("{id}: exporting the sessions on {site}"));

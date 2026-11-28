@@ -33,6 +33,7 @@ cell)
 		printf ']\n'
 		;;
 	ports) echo '[]' ;;
+	stop) ;;
 	esac
 	;;
 start) echo '{}' ;;
@@ -105,6 +106,11 @@ fn a_box_site() {
     assert!(!cell.exists(), "{}", r.stderr);
     let c = calls();
     assert!(c.contains("exec dev -w /workspace -- sh -c "), "{c}");
+    // nothing runs in the cell from the first check on: stopped before the export
+    let stop = c
+        .find(&format!("cell stop dev {id}\n"))
+        .expect("the cell stopped");
+    assert!(stop < c.find("exec dev -w /workspace").unwrap(), "{c}");
     assert!(c.ends_with(&format!("cell rm dev {id} --force\n")), "{c}");
     assert!(w.placed().get(&id).is_none());
 

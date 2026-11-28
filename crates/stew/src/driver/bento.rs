@@ -187,6 +187,21 @@ impl Driver for Bento {
         Ok(warnings(&err))
     }
 
+    /// Every process in the cell gets SIGHUP, then SIGKILL after 5 s, its dockerd last; a
+    /// box that is not running runs nothing of it.
+    fn stop(&self, id: &str) -> Result<Vec<String>> {
+        id::check(id)?;
+        let (code, _, err) = self.bento(&["cell", "stop", &self.box_name, id], None)?;
+        match code {
+            0 | NOT_RUNNING => Ok(warnings(&err)),
+            _ => Err(fail!(
+                "bento cell stop {} {id}: {} (exit {code})",
+                self.box_name,
+                message(&err)
+            )),
+        }
+    }
+
     /// `--force` always: whether everything is pushed is stew's check, done before, and
     /// what still runs in the cell (its dockerd, dev servers) goes with it.
     fn remove(&self, id: &str) -> Result<()> {
