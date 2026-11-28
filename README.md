@@ -99,8 +99,15 @@ the transcripts checkout (`~/.local/share/stew/transcripts`).
 - `skills/`: the stew skill and hc's stub; `stew skills` assembles
   `~/.local/share/stew/skills/` from these and the skills of `skills:` (a repo), which
   boxes get copied in at each boot.
-- `herdr/`: herdr-app's `stews` panel and layout. Broken for now: it reads the old `ls`
-  output; rewriting it on `status --json` is the next step.
+- `herdr/`: herdr-app's `stews` panel and layout. The panel polls `stew status --json`
+  (every 5 s) and lists the stews by state (active, backlog, done; each by its last
+  commit): title and id, then the site, a blocked marker, the last log line. A placed stew
+  is a card with its agents and their sub-agents from herdr (its space is the machine
+  named by its id); a click focuses the pane or the space. Its only actions: the play
+  button on a stew that is not placed (`stew up`), and "Take down" on a placed one
+  (`stew down`, on a second click; a refusal is a toast with stew's words). The board
+  state is changed in `stew.yaml`, not here. `gpui-kit.d.ts` (the mod API's types, for
+  the editor with `jsconfig.json`) is written by herdr-app and gitignored.
 
 ## Config
 `~/.config/stew/config.yaml`: `artifacts:` (the notes repo), `transcripts:`, `skills:`,
