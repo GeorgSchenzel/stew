@@ -173,12 +173,29 @@ fn sessions_are_filed_by_the_stew_they_ran_in() {
     t.claude("s4", Path::new("/elsewhere"), &["far"]);
     t.claude("s5", &w.stews, &["between"]);
     t.subagent(&s1, "agent-a1", &root);
+    // a deep dir: claude's project dir name is longer than any session id
+    let deep = root.join("d".repeat(140));
+    t.claude("deep", &deep, &["deep"]);
+    // links below projects/ are never followed: a session dir, a subagents dir
+    let elsewhere = w.env.base.join("elsewhere-sessions");
+    fs::create_dir_all(elsewhere.join("ses/subagents")).unwrap();
+    let followed = format!("{{\"cwd\":\"{}\"}}\n", root.display());
+    fs::write(elsewhere.join("ses/subagents/agent-l.jsonl"), &followed).unwrap();
+    let project = s1.parent().unwrap();
+    std::os::unix::fs::symlink(elsewhere.join("ses"), project.join("s9")).unwrap();
+    fs::write(project.join("s9.jsonl"), &followed).unwrap();
+    fs::create_dir_all(project.join("s8")).unwrap();
+    std::os::unix::fs::symlink(
+        elsewhere.join("ses/subagents"),
+        project.join("s8/subagents"),
+    )
+    .unwrap();
     t.oc_session(&root, "ses_root", 5000, "root one");
     t.oc_session(&root.join("a"), "ses_a", 6000, "a one");
 
     let out = w.ok(&["export"]);
     assert!(
-        out.stdout.contains("t: 7 session(s), 15 file(s) written"),
+        out.stdout.contains("t: 9 session(s), 19 file(s) written"),
         "{}{}",
         out.stdout,
         out.stderr
@@ -240,7 +257,13 @@ fn sessions_are_filed_by_the_stew_they_ran_in() {
         (&meta["session"], &meta["subagent"]),
         (&Value::from("s1"), &Value::from("agent-a1"))
     );
+    assert!(
+        t.pushed(&format!("{id}/claude-deep.jsonl"))
+            .unwrap()
+            .contains("deep")
+    );
     let tree = w.git(&w.transcripts, &["ls-tree", "-r", "--name-only", "main"]);
+    assert!(!tree.contains("agent-l"), "{tree}");
     assert!(
         !tree.contains("tool-results") && !tree.contains("out.txt"),
         "{tree}"
@@ -276,7 +299,7 @@ fn sessions_are_filed_by_the_stew_they_ran_in() {
     let before = t.exports();
     let out = w.ok(&["export"]);
     assert!(
-        out.stdout.contains("7 session(s), 0 file(s) written"),
+        out.stdout.contains("9 session(s), 0 file(s) written"),
         "{}",
         out.stdout
     );
@@ -287,7 +310,7 @@ fn sessions_are_filed_by_the_stew_they_ran_in() {
     t.oc_session(&root.join("a"), "ses_a", 7000, "a two");
     let out = w.ok(&["export"]);
     assert!(
-        out.stdout.contains("7 session(s), 4 file(s) written"),
+        out.stdout.contains("9 session(s), 4 file(s) written"),
         "{}",
         out.stdout
     );
@@ -450,10 +473,22 @@ fn a_box_lists_every_session() {
 fn down_waits_only_for_its_own_sessions() {
     let t = setup();
     let w = &t.w;
-    let mine = w.new_stew(&[]);
-    let other = w.new_stew(&[]);
-    // listing fails in the other stew's root only
-    fs::write(t.fix.join("fail-in"), w.root(&other).to_str().unwrap()).unwrap();
+    // both with a clone of one repo: each stew's sessions are listed from its own clone
+    let a = w.env.remote("a", &["main"], "main");
+    let mine = w.new_stew(&[a.to_str().unwrap()]);
+    let other = w.new_stew(&[a.to_str().unwrap()]);
+    w.ok(&["export"]);
+    let calls = t.calls();
+    for id in [&mine, &other] {
+        let want = format!("{}/a\tsession list", w.root(id).display());
+        assert!(calls.contains(&want), "{want}: {calls}");
+    }
+    // listing fails in the other stew's clone only
+    fs::write(
+        t.fix.join("fail-in"),
+        w.root(&other).join("a").to_str().unwrap(),
+    )
+    .unwrap();
     let r = w.ok(&["down", &mine]);
     assert!(!w.root(&mine).exists());
     assert!(
@@ -481,8 +516,14 @@ fn down_waits_only_for_its_own_sessions() {
 fn the_host_pass() {
     let scratch = common::Env::new();
     let (c1, c2) = (scratch.base.join("cfg1"), scratch.base.join("cfg2"));
+    // a host site whose dir is configured through a link, with a trailing slash
+    let real = scratch.base.join("real-stews");
+    fs::create_dir_all(&real).unwrap();
+    let linked = scratch.base.join("linked-stews");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
     let t = setup_with(&format!(
-        "host_sessions:\n  claude: [{}, {}, ~/.claude, {}/none]\n",
+        "  tl: {{driver: host, root: {}/}}\nhost_sessions:\n  claude: [{}, {}, ~/.claude, {}/none]\n",
+        linked.display(),
         c1.display(),
         c2.display(),
         scratch.base.display()
@@ -494,6 +535,8 @@ fn the_host_pass() {
     let x = t.claude_in(&c1, "x", &talk, &["design"]);
     t.subagent(&x, "agent-q", &talk);
     t.claude_in(&c1, "y", &root, &["in the stew"]);
+    let there = w.new_stew(&["--site", "tl"]);
+    t.claude_in(&c1, "w", &real.join(&there), &["linked"]);
     // the same session where the host site's own pass finds it too
     t.claude("y", &root, &["in the stew"]);
     fs::create_dir_all(&c2).unwrap();
@@ -521,7 +564,7 @@ fn the_host_pass() {
     // cfg1 (x, its sub-agent, y) and ~/.claude (y): cfg2's history is cfg1's
     assert!(
         out.stdout
-            .contains(&format!("host {machine}: 4 session(s)")),
+            .contains(&format!("host {machine}: 5 session(s)")),
         "{}{}",
         out.stdout,
         out.stderr
@@ -543,6 +586,9 @@ fn the_host_pass() {
     );
     let tree = w.git(&w.transcripts, &["ls-tree", "-r", "--name-only", "main"]);
     assert_eq!(tree.matches("claude-y.jsonl").count(), 1, "{tree}");
+    // through the link: under its stew, once
+    assert!(t.pushed(&format!("{there}/claude-w.jsonl")).is_some());
+    assert_eq!(tree.matches("claude-w.jsonl").count(), 1, "{tree}");
     assert!(
         !tree.contains("claude-z") && !tree.contains("tool-results"),
         "{tree}"
@@ -557,7 +603,7 @@ fn the_host_pass() {
     let out = w.ok(&["export"]);
     assert!(
         out.stdout
-            .contains(&format!("host {machine}: 4 session(s), 0 file(s) written")),
+            .contains(&format!("host {machine}: 5 session(s), 0 file(s) written")),
         "{}",
         out.stdout
     );

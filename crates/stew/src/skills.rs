@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::error::{Result, fail};
-use crate::git::git;
+use crate::git::{git, git_transfer};
 
 /// hc's stub: it points at the installed hc's own manual (the release ships no skill file).
 pub const HC_STUB: &str = include_str!("../../../skills/herdr-core/SKILL.md");
@@ -23,7 +23,7 @@ pub fn update_repo(checkout: &Path, remote: &str) -> Result<()> {
         if git(checkout, ["remote", "get-url", "origin"])? != remote {
             git(checkout, ["remote", "set-url", "origin", remote])?;
         }
-        git(
+        git_transfer(
             checkout,
             ["fetch", "--quiet", "--depth", "1", "origin", "HEAD"],
         )
@@ -37,7 +37,7 @@ pub fn update_repo(checkout: &Path, remote: &str) -> Result<()> {
     fs::create_dir_all(parent)?;
     let _ = fs::remove_dir_all(checkout);
     let name = checkout.as_os_str();
-    git(
+    git_transfer(
         parent,
         [
             "clone".as_ref(),

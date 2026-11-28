@@ -22,6 +22,8 @@ nl='
 # git takes these from the environment over the repo it is in
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE GIT_CEILING_DIRECTORIES
 export GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 LC_ALL=C
+# git never finds a repo above the root (a root inside another work tree)
+export GIT_CEILING_DIRECTORIES=$root
 # never a prompt, never a fetch that hangs: a stalled connection fails (and then counts for
 # nothing: fail-closed)
 export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
@@ -123,7 +125,7 @@ check_refs() {
 	for rem in $(G remote); do
 		i=$((i + 1))
 		# what is fetched: everything, but of notes/ only its own stew's branch (the notes
-		# remote has every stew's)
+		# remote has every stew's), its tags judged by what the remote lists
 		if [ -n "$only" ]; then
 			set -- "+refs/heads/$only:$NS/$i/heads/$only"
 		else
@@ -146,6 +148,17 @@ check_refs() {
 		if ! out=$(G for-each-ref --format='%(objectname) %(refname)' "$NS/$i/" 2>&1); then
 			printf 'W %s: cannot list what %s has: %s\n' "$label" "$rem" "${out%%"$nl"*}"
 			continue
+		fi
+		if [ -n "$only" ]; then
+			if ! tags=$(G ls-remote --tags "$rem" 2>&1); then
+				printf 'W %s: cannot list the tags of %s: %s\n' "$label" "$rem" "${tags%%"$nl"*}"
+				continue
+			fi
+			while IFS="$tab" read -r sha ref; do
+				case $ref in refs/tags/*"^{}" | "") ;; *) rtags="$rtags$sha $ref$nl" ;; esac
+			done <<EOF
+$tags
+EOF
 		fi
 		counted=$((counted + 1))
 		while read -r sha ref; do

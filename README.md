@@ -36,8 +36,9 @@ It is written by a pre-commit hook in the placed stew's `notes/` clone (`src/scr
 installed by stew in `notes/.git/stew-hooks/` and set by `core.hooksPath` in that clone's
 own config), so every notes commit records the clones beside it. `new` with repos writes a
 first lock from `git ls-remote` (each repo's default branch and its head commit); `down`
-writes and pushes a last one after the pushed check, and checks the branch is then all on
-its remote (any failure refuses `down`; notes/ must be on `stew/<id>`). A partial commit
+brings notes/ up to its remote (a fast-forward), then writes, commits and pushes a last
+one after the pushed check (taking its own commit back if the push fails), and checks the
+branch is then all on its remote (any failure refuses `down`; notes/ must be on `stew/<id>`). A partial commit
 (`git commit <paths>`) leaves the lock to the next whole one; a lock the hook left staged
 is no finding of the pushed check.
 
@@ -48,10 +49,10 @@ The same binary on the host and in a stew. In a stew it talks to `STEW_HUB`
 | Command | What |
 |---|---|
 | `new [repos…] [--title t] [--brief f] [--backlog] [--site s] [--start [--agent a] [--model m]]` | an id and its branch; placed unless `--backlog` (on `--site`, else the caller's own site, else the default); `--start` an agent on the brief; prints the id |
-| `up <id> [--site s]` | place it from its lock (a branch's head wins over the locked commit; a branch gone from its remote is cloned at the default, with a warning; a detached HEAD at its commit; a locked remote that can't be reached refuses, naming `stew repo drop`); placed already: started and reconnected; a place that is there but was never recorded is taken as it is, what it lacks cloned |
+| `up <id> [--site s]` | place it from its lock (a branch's head wins over the locked commit; a branch gone from its remote is cloned at the default, with a warning; a detached HEAD at its commit; a locked remote that can't be reached refuses, naming `stew repo drop`); placed already: started and reconnected; a place that is there but was never recorded is taken as it is once it is checked to be this stew's (notes/ a clone of its own of the notes remote on `stew/<id>`, each repo dir a clone of its own), what it lacks cloned |
 | `down <id> [--force]` | the pushed check, its agents and everything else in it stopped (bento: `cell stop`; on a host the processes still there are named), the site's sessions exported (refused only over its own), the check again, the last lock committed and pushed, then off its site; HOME is left alone |
 | `repo add [<id>] <repo>` | clone a repo into a placed stew (in a stew: its own) |
-| `repo drop [<id>] <repo> [--force]` | take a repo (its clone's name in the lock) out of a stew: placed, after that clone's pushed check, the clone removed and the lock committed; not placed, a new lock on its branch through the hub's mirror |
+| `repo drop [<id>] <repo> [--force]` | take a repo (its clone's name in the lock) out of a stew: placed, after that clone's pushed check, the clone removed (the next notes commit or `down` records the lock); not placed, a new lock on its branch through the hub's mirror |
 | `agent <id> [--agent a] [--model m] "<task>"` | an agent in a placed stew, a tab of its herdr space |
 | `status [<id>] [--json]` | the board (by state; placement, blocked, summary, repos, last log line), or one stew in full |
 | `repo ls` | the repos stews have used, from their locks |

@@ -1,6 +1,7 @@
 //! Git on the hub, hook-free: no hooks, no fsmonitor, never a prompt (a credential problem
 //! fails instead of hanging the daemon), never longer than `TIMEOUT` (a remote that hangs
-//! fails instead of holding status, `new` and `up`). The hub's own repos only (the notes
+//! fails instead of holding status, `new` and `up`), or `TRANSFER` for what moves a repo's
+//! history (fetches, clones, pushes of the mirror's and the transcripts' and the skills'). The hub's own repos only (the notes
 //! mirror, the transcripts, the skills) and `ls-remote`; git in clones runs in the box.
 
 use std::ffi::OsStr;
@@ -13,6 +14,9 @@ use crate::error::{Result, fail};
 
 /// The longest any git call at the hub may take.
 pub const TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The longest a transfer may take (a large one is slow, not hung).
+pub const TRANSFER: Duration = Duration::from_secs(30 * 60);
 
 fn command<I, S>(dir: &Path, args: I) -> (Command, String)
 where
@@ -50,10 +54,24 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    run_git(dir, args, env, input, TIMEOUT)
+}
+
+fn run_git<I, S>(
+    dir: &Path,
+    args: I,
+    env: &[(&str, &str)],
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Vec<u8>>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let (mut cmd, shown) = command(dir, args);
     cmd.envs(env.iter().copied());
     let (code, out, err) =
-        run_command(cmd, input, Some(TIMEOUT)).map_err(|e| fail!("{shown} failed: {e}"))?;
+        run_command(cmd, input, Some(timeout)).map_err(|e| fail!("{shown} failed: {e}"))?;
     if code == 0 {
         Ok(out)
     } else {
@@ -69,6 +87,16 @@ where
     S: AsRef<OsStr>,
 {
     let out = git_with(dir, args, &[], None)?;
+    Ok(String::from_utf8_lossy(&out).trim_end().to_string())
+}
+
+/// `git` for a transfer: a fetch, clone or push, given `TRANSFER`.
+pub fn git_transfer<I, S>(dir: &Path, args: I) -> Result<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let out = run_git(dir, args, &[], None, TRANSFER)?;
     Ok(String::from_utf8_lossy(&out).trim_end().to_string())
 }
 

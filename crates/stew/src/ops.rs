@@ -212,6 +212,7 @@ impl Hub {
                 commit: String::new(),
             })
             .collect();
+        let busy = self.busy(&id)?;
         self.place(
             &id,
             &site,
@@ -223,6 +224,7 @@ impl Hub {
         .map_err(|e| {
             fail!("stew {id} exists, but placing it failed: {e} (`stew up {id}` tries again)")
         })?;
+        drop(busy);
         let agent = match launch {
             None => None,
             Some((name, argv)) => {
@@ -262,6 +264,9 @@ impl Hub {
                 warnings,
             });
         }
+        // from reading its lock to recording it, one command on it at a time (a `repo drop`
+        // meanwhile would be undone)
+        let _busy = self.busy(id)?;
         let branch = self
             .branches(config, Duration::ZERO, &mut warnings)?
             .into_iter()
@@ -295,7 +300,7 @@ impl Hub {
     /// Makes the stew's place on the site (or takes the one there), clones `notes/` (with
     /// the lock hook) and the repos it lacks, records the placement and connects it to the
     /// runtime (a failure to connect is a warning). A failure before the record takes what
-    /// was made off the site again.
+    /// was made off the site again. The caller holds the stew busy.
     fn place(
         &self,
         id: &str,
@@ -305,7 +310,6 @@ impl Hub {
         clones: &[Checkout],
         warnings: &mut Vec<String>,
     ) -> Result<()> {
-        let _busy = self.busy(id)?;
         if let Some(on) = self.placed(id) {
             return Err(fail!("stew {id} is already placed on {on}"));
         }
@@ -484,13 +488,15 @@ impl Hub {
 
     /// Takes a repo out of a stew: `name` is its clone's name in the lock. Placed: the
     /// pushed check of that clone (refused on unpushed work unless `force`), the clone
-    /// removed, the lock committed and pushed. Not placed: a new lock on its branch,
-    /// through the mirror (the lock is the tool's own file).
+    /// removed; the next notes commit (or `down`) records the lock. Not placed: a new lock on
+    /// its branch, through the mirror (the lock is the tool's own file).
     pub fn drop_repo(&self, config: &Config, id: &str, name: &str, force: bool) -> Result<Reply> {
         id::check(id)?;
         check_dirs(&[name.to_string()])?;
         let mut warnings = Vec::new();
         let Some(site) = self.placed(id) else {
+            // as `up` from reading the lock to placing it: one at a time
+            let _busy = self.busy(id)?;
             let mirror = self.mirror(config)?;
             let _last = self.mirror_lock();
             mirror.ensure()?;
@@ -553,15 +559,8 @@ impl Hub {
         if !out.ok() {
             return Err(fail!("removing {name} from {id} failed: {}", out.reason()));
         }
-        progress(&format!("{id}: committing and pushing its lock"));
-        let out = driver.exec(id, &sh(LOCK, &["commit", id]), None, None, false, None)?;
-        self.mirror_changed();
-        if !out.ok() {
-            warnings.push(format!(
-                "{name} is gone, but its lock is not committed: {} (the next notes commit, or `down`, records it)",
-                out.reason()
-            ));
-        }
+        // its agents may be at work in notes/: the lock is the next notes commit's, or
+        // `down`'s, as after `repo add`
         Ok(Reply::Done { warnings })
     }
 
@@ -791,7 +790,10 @@ impl Hub {
         for (name, site) in config.sites() {
             let driver = driver::for_site(&site, &self.paths, &self.socket);
             if !driver.sandbox() {
-                host_sites.push((name.clone(), driver.base()));
+                // as the site's own pass sees its dir (`pwd -P`)
+                let base = std::fs::canonicalize(driver.base())
+                    .map_or_else(|_| driver.base(), |p| p.to_string_lossy().into_owned());
+                host_sites.push((name.clone(), base));
             }
             match transcripts::export(&tr, &self.transcripts, driver.as_ref(), &name, true) {
                 Ok(Exported::NotRunning) => lines.push(format!("{name}: not running, skipped")),

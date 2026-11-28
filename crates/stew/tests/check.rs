@@ -128,6 +128,7 @@ fn the_pushed_check_finds_what_would_be_lost() {
         ("submodule commit", format!("cd a && git -c protocol.file.allow=always submodule add -q {} sub && git commit -qm sub && git push -q && cd sub && echo s > s && git add s && git commit -qm s && cd .. && git add sub && git commit -qm bump && git push -q", remote_a.display()), "a/sub: branch main has 1 commit(s) on no remote"),
         ("submodule dirty", format!("cd a && git -c protocol.file.allow=always submodule add -q {} sub2 && git commit -qm sub && git push -q && echo s > sub2/new", remote_a.display()), "a/sub2: uncommitted"),
         ("notes gone", "rm -rf notes".into(), "notes: missing"),
+        ("an unpushed tag in notes", "git -C notes tag n2".into(), "notes: tag n2 is on no remote"),
         // of the notes remote only notes/' own branch counts: another stew's is not fetched
         ("on another stew's branch only", "cd notes && git switch -qc side && echo s > s && git add s && git commit -qm s && git push -q origin side:stew/other && git switch -q stew/x".into(), "notes: branch side has 1 commit(s) on no remote"),
         // the check's own fetch must not rewrite or prune what it checks
@@ -177,6 +178,7 @@ fn the_pushed_check_passes_what_is_safe() {
         ("clean", String::new()),
         // stew.lock is stew's own: `down` commits it
         ("a staged stew.lock", "cd notes && echo x > stew.lock && git add stew.lock".into()),
+        ("a pushed tag in notes", "cd notes && git tag -a n1 -m n1 && git push -q origin n1".into()),
         ("a changed stew.lock", "cd notes && echo x > stew.lock && git add stew.lock && git commit -qm l && git push -q && echo y > stew.lock".into()),
         ("ignored files", "printf 'target/\\n' > a/.git/info/exclude && mkdir a/target && echo x > a/target/out".into()),
         ("pushed to another remote outside", format!("cd a && git remote add backup {} && git switch -qc b2 && echo c > c && git add c && git commit -qm c && git push -q backup b2", backup.display())),

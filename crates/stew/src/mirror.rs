@@ -9,7 +9,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::error::{Result, fail};
-use crate::git::{git, git_ok, git_with};
+use crate::git::{git, git_ok, git_transfer, git_with};
 use crate::id;
 
 /// How many ids to try before giving up.
@@ -69,7 +69,7 @@ impl Mirror {
 
     /// Brings every `stew/*` branch up to date with the remote.
     pub fn fetch(&self) -> Result<()> {
-        git(&self.dir, ["fetch", "--quiet", "--prune", "origin"])
+        git_transfer(&self.dir, ["fetch", "--quiet", "--prune", "origin"])
             .map(|_| ())
             .map_err(|e| fail!("cannot fetch the notes repo: {e}"))
     }

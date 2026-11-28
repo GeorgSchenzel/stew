@@ -23,7 +23,7 @@ use serde_json::Value;
 
 use crate::driver::{Driver, Output, Status};
 use crate::error::{Result, fail};
-use crate::git::{git, git_ok, git_with};
+use crate::git::{git, git_ok, git_transfer, git_with};
 use crate::inspect::sh;
 
 pub const EXPORT: &str = include_str!("scripts/export.sh");
@@ -301,7 +301,9 @@ fn claude_key(file: &str) -> Option<(String, String, Option<String>, String)> {
         (parent, stem, None)
     };
     let project = project.file_name()?.to_str()?;
-    if !session_ok(session) || !sub.is_none_or(session_ok) || !session_ok(project) {
+    // claude's project dirs are long dirs encoded: any name a file may have
+    let project_ok = !project.is_empty() && project.len() <= 255 && !project.starts_with('.');
+    if !session_ok(session) || !sub.is_none_or(session_ok) || !project_ok {
         return None;
     }
     let key = match sub {
@@ -337,7 +339,7 @@ impl Transcripts {
                 ["symbolic-ref", "HEAD", &format!("refs/heads/{BRANCH}")],
             )?;
             git(&self.dir, ["remote", "add", "origin", &self.remote])?;
-            match git(&self.dir, ["fetch", "--quiet", "origin"]) {
+            match git_transfer(&self.dir, ["fetch", "--quiet", "origin"]) {
                 Ok(_) => {
                     let theirs = format!("refs/remotes/origin/{BRANCH}");
                     if git_ok(&self.dir, ["rev-parse", "--verify", "--quiet", &theirs]) {
@@ -451,7 +453,7 @@ impl Transcripts {
         {
             return Ok(false);
         }
-        git(&self.dir, ["fetch", "--quiet", "origin"])
+        git_transfer(&self.dir, ["fetch", "--quiet", "origin"])
             .map_err(|e| fail!("cannot fetch the transcripts repo: {e}"))?;
         if git_ok(&self.dir, ["rev-parse", "--verify", "--quiet", &theirs])
             && !git_ok(&self.dir, ["merge-base", "--is-ancestor", &theirs, "HEAD"])
@@ -462,7 +464,7 @@ impl Transcripts {
                 return Err(fail!("the transcripts repo has diverged: {e}"));
             }
         }
-        git(
+        git_transfer(
             &self.dir,
             [
                 "push",
@@ -534,6 +536,10 @@ pub fn export_host(
     for d in dirs {
         // the link that `projects` itself may be is followed, none below it
         let Ok(projects) = d.join("projects").canonicalize() else {
+            report.problems.push(Problem {
+                stew: None,
+                text: format!("{}: no projects/ dir", d.display()),
+            });
             continue;
         };
         if !seen.insert(projects.clone()) {

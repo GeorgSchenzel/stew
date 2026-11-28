@@ -34,6 +34,8 @@ tab=$(printf '\t')
 nl='
 '
 base=$(pwd -P)
+# git never finds a repo above the base
+export GIT_CEILING_DIRECTORIES=$base
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 
@@ -80,6 +82,11 @@ list)
 			for f in "$d"/*.jsonl "$d"/*/subagents/*.jsonl; do
 				[ -f "$f" ] && [ ! -L "$f" ] || continue
 				case $f in *"$tab"* | *"$nl"*) continue ;; esac
+				# no link below projects/ is followed: a session dir or subagents/ either
+				case $f in */subagents/*)
+					[ ! -L "${f%/subagents/*}" ] && [ ! -L "${f%/*}" ] || continue
+					;;
+				esac
 				# the encoding is lossy (dir-a and dir/a look the same): the cwd decides
 				cwd=$(grep -m1 -o '"cwd":"[^"]*"' "$f" | sed 's/^"cwd":"//; s/"$//')
 				case $f in */subagents/*)
@@ -100,11 +107,12 @@ list)
 	if [ "$scope" != claude ] && command -v opencode >/dev/null 2>&1; then
 		v=$(opencode --version 2>/dev/null | head -n 1)
 		printf 'V\topencode\t%s\n' "$v"
-		# the base and each stew's root (no repo: one project), and a clone per repo (its
-		# first commit names its project)
+		# the base and each stew's root (no repo: one project), and in each stew a clone per
+		# repo (its first commit names its project): each stew's sessions listed from its
+		# own dirs, so a failure is that stew's
 		dirs=.
-		seen=""
 		for r in */; do
+			seen=""
 			r=${r%/}
 			[ -d "$r" ] && [ ! -L "$r" ] || continue
 			case $r in *"$tab"* | *"$nl"*) continue ;; esac

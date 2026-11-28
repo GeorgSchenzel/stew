@@ -440,9 +440,10 @@ fn other_protocol_versions_are_refused() {
     }
 }
 
-/// `down`'s last lock: committed, pushed and checked to be on the remote, or it fails and
-/// `down` refuses: an unreachable remote, a remote whose lock changed meanwhile (the rebase
-/// is aborted, never left), notes/ off its branch, a push the remote rejects.
+/// `down`'s last lock: notes/ brought up to its remote first, stew's lock committed on top,
+/// pushed and checked to be on the remote; or it fails, leaving no commit of its own behind:
+/// an unreachable remote, notes/ off its branch, a push the remote rejects. A remote whose
+/// lock changed meanwhile is no conflict.
 #[test]
 fn the_last_lock_is_pushed_or_down_refuses() {
     let w = World::new("");
@@ -466,21 +467,27 @@ fn the_last_lock_is_pushed_or_down_refuses() {
             !notes.join(".git/rebase-merge").exists() && !notes.join(".git/rebase-apply").exists()
         );
     };
+    let tip = || w.git(&w.notes, &["rev-parse", &format!("stew/{id}")]);
 
-    // unreachable: the lock commit is made, never pushed: a failure
-    w.sh(&root, "git -C a switch -qc x");
+    // unreachable: fails, no commit of its own left
+    w.sh(
+        &root,
+        "git -C a switch -qc x && git -C a push -q -u origin x",
+    );
     let url = w.git(&notes, &["remote", "get-url", "origin"]);
     let nowhere = w.env.base.join("nowhere.git");
     w.git(
         &notes,
         &["remote", "set-url", "origin", nowhere.to_str().unwrap()],
     );
+    let before = head(&w, &notes);
     let (code, err) = lock();
     assert_ne!(code, 0, "{err}");
+    assert_eq!(head(&w, &notes), before);
     no_rebase();
     w.git(&notes, &["remote", "set-url", "origin", &url]);
 
-    // the remote's stew.lock changed meanwhile: the rebase stops, is aborted, a failure
+    // the remote's stew.lock changed meanwhile: notes/ follows it, then stew's own lock
     let other = w.env.base.join("other");
     w.git(
         &w.env.base,
@@ -498,30 +505,24 @@ fn the_last_lock_is_pushed_or_down_refuses() {
         "echo theirs > stew.lock && git commit -qam theirs && git push -q",
     );
     let (code, err) = lock();
-    assert_ne!(code, 0, "{err}");
-    assert!(err.contains("does not rebase"), "{err}");
+    assert_eq!(code, 0, "{err}");
     no_rebase();
+    assert_eq!(head(&w, &notes), tip());
+    assert!(w.file(&id, "stew.lock").unwrap().contains("branch: 'x'"));
     assert_eq!(w.sh(&notes, "git status --porcelain"), "");
 
     // off its branch
-    w.sh(
-        &notes,
-        &format!("git fetch -q origin stew/{id} && git reset -q --hard FETCH_HEAD && git switch -q --detach"),
-    );
+    w.sh(&notes, "git switch -q --detach");
     let (code, err) = lock();
     assert_ne!(code, 0);
     assert!(
         err.contains(&format!("a detached HEAD, not stew/{id}")),
         "{err}"
     );
-    w.sh(
-        &notes,
-        &format!("git switch -q stew/{id} && git reset -q --hard origin/stew/{id}"),
-    );
+    w.sh(&notes, &format!("git switch -q stew/{id}"));
 
-    // through `down`: a push the remote rejects is a refusal, the stew stays placed
-    w.sh(&root, "git -C a push -q -u origin x");
-    w.sh(&root, "cd notes && git pull -q --rebase && git push -q");
+    // through `down`: a push the remote rejects is a refusal, the stew stays placed, and
+    // nothing of stew's is left in notes/
     let hook = w.notes.join("hooks/pre-receive");
     common::script(&hook, "#!/bin/sh\necho no >&2\nexit 1\n");
     w.sh(
@@ -536,9 +537,13 @@ fn the_last_lock_is_pushed_or_down_refuses() {
         r.stderr
     );
     assert!(root.exists() && w.placed().get(&id).is_some());
+    assert_eq!(head(&w, &notes), tip());
     fs::remove_file(&hook).unwrap();
-    // its lock commit is in notes/, not pushed: the next `down` checks it like any other
-    w.sh(&root, "git -C notes push -q");
+    // and once more the remote's lock changed meanwhile: `down` goes through
+    w.sh(
+        &other,
+        "git pull -q && echo again > stew.lock && git commit -qam again && git push -q",
+    );
     w.ok(&["down", &id]);
     assert!(w.file(&id, "stew.lock").unwrap().contains("branch: 'y'"));
 }
@@ -602,7 +607,8 @@ fn up_takes_a_placement_never_recorded() {
     );
 }
 
-/// `repo drop`: a placed stew's clone goes after its own pushed check, and the lock with it;
+/// `repo drop`: a placed stew's clone goes after its own pushed check (its lock is the next
+/// notes commit's, nothing of notes/ is pushed by it);
 /// a stew that is not placed gets a new lock on its branch, which is how one with a repo that
 /// is gone can be placed again.
 #[test]
@@ -613,9 +619,18 @@ fn repo_drop() {
     let id = w.new_stew(&[a.to_str().unwrap(), b.to_str().unwrap()]);
     let root = w.root(&id);
 
-    // pushed: dropped, and the lock on the branch no longer names it
+    // pushed: dropped; an agent's notes commit not pushed stays so, and the next notes
+    // commit's lock no longer names it
+    let notes = root.join("notes");
+    w.sh(&notes, "echo n > n && git add n && git commit -qm agent");
+    let tip = w.git(&w.notes, &["rev-parse", &format!("stew/{id}")]);
     w.ok(&["repo", "drop", &id, "b"]);
     assert!(!root.join("b").exists());
+    assert_eq!(w.git(&w.notes, &["rev-parse", &format!("stew/{id}")]), tip);
+    w.sh(
+        &notes,
+        "echo m > m && git add m && git commit -qm more && git push -q",
+    );
     let lock = w.file(&id, "stew.lock").unwrap();
     assert!(
         lock.contains("name: 'a'") && !lock.contains("name: 'b'"),
@@ -639,6 +654,7 @@ fn repo_drop() {
     let r = w.stew_in(&["repo", "drop", "--force", "a"], &root.join("notes"), None);
     assert_eq!(r.code, 0, "{}", r.stderr);
     assert!(!root.join("a").exists());
+    w.sh(&notes, "git commit -q --allow-empty -m lock && git push -q");
     assert_eq!(w.file(&id, "stew.lock").unwrap(), "[]\n");
 
     // not placed, a locked repo gone: `up` says which and how out; `repo drop` writes the lock
@@ -666,4 +682,62 @@ fn repo_drop() {
     assert_eq!(subject, "stew: lock without gone");
     w.ok(&["up", &later]);
     assert!(w.root(&later).join("a/README").is_file());
+}
+
+/// `up` takes a place that is there only once it is this stew's: notes/ a clone of its own
+/// (not a dir inside another repo) of the notes remote on stew/<id>, each repo dir a clone
+/// of its own; anything else is refused and nothing is changed.
+#[test]
+fn up_refuses_a_place_that_is_not_the_stews() {
+    let mut w = World::new("");
+    let a = w.env.remote("a", &["main"], "main");
+    let id = w.new_stew(&[a.to_str().unwrap()]);
+    let root = w.root(&id);
+    let notes = root.join("notes");
+    w.env
+        .write(".local/state/stew/state.json", "{\"stews\": {}}");
+    w.start();
+    let refused = |w: &World, what: &str| {
+        let r = w.stew(&["up", &id]);
+        assert_ne!(r.code, 0);
+        assert!(r.stderr.contains(what), "{what}: {}", r.stderr);
+        assert!(w.placed().get(&id).is_none());
+    };
+
+    // notes/ no repo, in a stews dir that is inside another repo: that repo is untouched
+    w.git(&w.stews, &["init", "-q"]);
+    let outer = fs::read_to_string(w.stews.join(".git/config")).unwrap();
+    let saved = w.env.base.join("saved-notes");
+    fs::rename(&notes, &saved).unwrap();
+    fs::create_dir(&notes).unwrap();
+    refused(&w, "notes/ is there but is not a git clone of its own");
+    assert_eq!(
+        fs::read_to_string(w.stews.join(".git/config")).unwrap(),
+        outer
+    );
+    assert!(!w.stews.join(".git/stew-hooks").exists());
+    fs::remove_dir(&notes).unwrap();
+    fs::rename(&saved, &notes).unwrap();
+
+    // another branch; another remote; a repo dir that is no clone
+    w.sh(&notes, "git switch -qc other");
+    refused(&w, "notes/ is on other, not stew/");
+    w.sh(&notes, &format!("git switch -q stew/{id}"));
+    let url = w.git(&notes, &["remote", "get-url", "origin"]);
+    w.git(
+        &notes,
+        &["remote", "set-url", "origin", "/elsewhere/notes.git"],
+    );
+    refused(&w, "notes/ is a clone of '/elsewhere/notes.git'");
+    w.git(&notes, &["remote", "set-url", "origin", &url]);
+    let saved = w.env.base.join("saved-a");
+    fs::rename(root.join("a"), &saved).unwrap();
+    fs::create_dir(root.join("a")).unwrap();
+    refused(&w, "a is there but is not a git clone of its own");
+    fs::remove_dir(root.join("a")).unwrap();
+    fs::rename(&saved, root.join("a")).unwrap();
+
+    // all its own again: taken
+    w.ok(&["up", &id]);
+    assert_eq!(w.placed()[&id]["site"], "t");
 }
