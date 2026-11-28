@@ -176,6 +176,23 @@ fn the_lock_hook() {
     assert_eq!(w.sh(&notes, "git status --porcelain"), "");
     // the hook never runs into what is beside notes/: a's own refs are untouched
     assert_eq!(head(&w, &root.join("a")), a_head);
+
+    // the remote as configured, never what a url.<x>.insteadOf rewrites it to
+    w.git(
+        &root.join("a"),
+        &[
+            "config",
+            "url.http://rewritten.invalid/a.insteadOf",
+            a.to_str().unwrap(),
+        ],
+    );
+    w.sh(&notes, "echo more >> PLAN.md && git commit -qam rewritten");
+    assert!(
+        lock().contains(&format!("remote: '{}'", a.display())),
+        "{}",
+        lock()
+    );
+    assert!(!lock().contains("rewritten.invalid"), "{}", lock());
 }
 
 #[test]

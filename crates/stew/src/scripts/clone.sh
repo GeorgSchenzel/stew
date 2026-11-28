@@ -30,7 +30,8 @@ own_repo() {
 }
 if [ -e notes ]; then
 	own_repo notes || refuse "notes/ is there but is not a git clone of its own"
-	url=$(g -C notes remote get-url origin 2>/dev/null) || url=""
+	# as configured: `remote get-url` would apply url.<x>.insteadOf
+	url=$(g -C notes config --get remote.origin.url 2>/dev/null) || url=""
 	[ "$url" = "$notes" ] || refuse "notes/ is a clone of '$url', not of $notes"
 	br=$(g -C notes symbolic-ref -q --short HEAD) || br=""
 	[ "$br" = "stew/$id" ] || refuse "notes/ is on ${br:-a detached HEAD}, not stew/$id"

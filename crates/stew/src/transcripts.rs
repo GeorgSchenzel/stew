@@ -350,7 +350,7 @@ impl Transcripts {
                     "cannot fetch the transcripts repo: {e} (pushed later)"
                 )),
             }
-        } else if git(&self.dir, ["remote", "get-url", "origin"])? != self.remote {
+        } else if git(&self.dir, ["config", "--get", "remote.origin.url"])? != self.remote {
             git(&self.dir, ["remote", "set-url", "origin", &self.remote])?;
         }
         Ok(())

@@ -5,8 +5,9 @@
 #   sh -c "$script" stew commit <id>  in the stew's root: the same, committed and pushed,
 #                                     and the branch checked to be all on its remote
 # stew.lock is a YAML list, one entry per clone beside notes/: its name (the dir), remote
-# (origin, else its only one), branch (none when detached) and HEAD commit (none before the
-# first one), as they are, uncommitted work or not; every value in single quotes.
+# (origin, else its only one; as configured, before any url.<x>.insteadOf), branch (none
+# when detached) and HEAD commit (none before the first one), as they are, uncommitted work
+# or not; every value in single quotes.
 set -u
 nl='
 '
@@ -25,11 +26,11 @@ lock() (
 		name=${d#../}
 		[ "$name" != notes ] && [ -d "$d" ] && [ ! -L "$d" ] && [ -e "$d/.git" ] || continue
 		case $name in *"$nl"*) continue ;; esac
-		url=$(g -C "$d" remote get-url origin 2>/dev/null) || {
+		url=$(g -C "$d" config --get remote.origin.url 2>/dev/null) || {
 			rems=$(g -C "$d" remote 2>/dev/null) || rems=""
 			case $rems in
 			"" | *"$nl"*) url="" ;;
-			*) url=$(g -C "$d" remote get-url "$rems" 2>/dev/null) || url="" ;;
+			*) url=$(g -C "$d" config --get "remote.$rems.url" 2>/dev/null) || url="" ;;
 			esac
 		}
 		br=$(g -C "$d" symbolic-ref -q --short HEAD 2>/dev/null) || br=""

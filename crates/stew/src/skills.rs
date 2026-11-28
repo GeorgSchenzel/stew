@@ -20,7 +20,7 @@ const OWN: &[&str] = &["stew", "herdr-core"];
 /// Makes `checkout` a shallow clone of `remote` at its default branch's tip.
 pub fn update_repo(checkout: &Path, remote: &str) -> Result<()> {
     if checkout.join(".git").is_dir() {
-        if git(checkout, ["remote", "get-url", "origin"])? != remote {
+        if git(checkout, ["config", "--get", "remote.origin.url"])? != remote {
             git(checkout, ["remote", "set-url", "origin", remote])?;
         }
         git_transfer(
