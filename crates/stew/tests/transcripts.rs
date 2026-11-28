@@ -23,6 +23,7 @@ printf '%s\t%s\n' "$d" "$*" >>"$fix/calls"
 if [ "$1" = --version ]; then echo "opencode v9.9.9"; exit 0; fi
 case " $* " in *" --standalone "*) ;; *) echo "not standalone" >&2; exit 9 ;; esac
 if [ -e "$fix/fail" ]; then echo "it broke" >&2; exit 3; fi
+if [ -e "$fix/fail-in" ] && [ "$d" = "$(cat "$fix/fail-in")" ]; then echo "it broke here" >&2; exit 3; fi
 case "$1 $2" in
 "session list")
 	printf '[{"id":"ses_foreign","title":"x","updated":1,"created":1,"projectId":"g","directory":"/elsewhere"}'
@@ -97,6 +98,29 @@ impl T {
         f
     }
 
+    /// A sub-agent of claude session `session` (made by `claude`), with claude's own meta
+    /// beside it, and a tool output that is never exported.
+    fn subagent(&self, session: &Path, agent: &str, cwd: &Path) {
+        let dir = session.with_extension("").join("subagents");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(format!("{agent}.jsonl")),
+            format!(
+                "{{\"cwd\":\"{}\",\"timestamp\":\"2026-11-15T11:00:00.000Z\",\"message\":\"sub\"}}\n",
+                cwd.display()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.join(format!("{agent}.meta.json")),
+            "{\"agentType\":\"x\"}\n",
+        )
+        .unwrap();
+        let tools = session.with_extension("").join("tool-results");
+        fs::create_dir_all(&tools).unwrap();
+        fs::write(tools.join("out.txt"), "tool output").unwrap();
+    }
+
     fn oc_session(&self, dir: &Path, id: &str, updated: u64, body: &str) {
         let list = fs::read_to_string(self.fix.join("sessions")).unwrap();
         let mut lines: Vec<String> = list
@@ -136,12 +160,13 @@ fn sessions_are_filed_by_the_stew_they_ran_in() {
     t.claude("s3", &lookalike, &["other"]);
     t.claude("s4", Path::new("/elsewhere"), &["far"]);
     t.claude("s5", &w.stews, &["between"]);
+    t.subagent(&s1, "agent-a1", &root);
     t.oc_session(&root, "ses_root", 5000, "root one");
     t.oc_session(&root.join("a"), "ses_a", 6000, "a one");
 
     let out = w.ok(&["export"]);
     assert!(
-        out.stdout.contains("t: 6 session(s), 12 file(s) written"),
+        out.stdout.contains("t: 7 session(s), 15 file(s) written"),
         "{}{}",
         out.stdout,
         out.stderr
@@ -184,7 +209,23 @@ fn sessions_are_filed_by_the_stew_they_ran_in() {
             .unwrap()
             .contains("root one")
     );
+    // a sub-agent: with its session, claude's own meta beside ours; no tool outputs
+    let sub = format!("{id}/claude-s1/subagents/agent-a1");
+    assert!(t.pushed(&format!("{sub}.jsonl")).unwrap().contains("sub"));
+    assert_eq!(
+        t.pushed(&format!("{sub}.claude-meta.json")).unwrap(),
+        "{\"agentType\":\"x\"}\n"
+    );
+    let meta = json(&t.pushed(&format!("{sub}.meta.json")).unwrap());
+    assert_eq!(
+        (&meta["session"], &meta["subagent"]),
+        (&Value::from("s1"), &Value::from("agent-a1"))
+    );
     let tree = w.git(&w.transcripts, &["ls-tree", "-r", "--name-only", "main"]);
+    assert!(
+        !tree.contains("tool-results") && !tree.contains("out.txt"),
+        "{tree}"
+    );
     assert!(
         !tree.contains("s4") && !tree.contains("ses_foreign"),
         "{tree}"
@@ -216,7 +257,7 @@ fn sessions_are_filed_by_the_stew_they_ran_in() {
     let before = t.exports();
     let out = w.ok(&["export"]);
     assert!(
-        out.stdout.contains("6 session(s), 0 file(s) written"),
+        out.stdout.contains("7 session(s), 0 file(s) written"),
         "{}",
         out.stdout
     );
@@ -227,7 +268,7 @@ fn sessions_are_filed_by_the_stew_they_ran_in() {
     t.oc_session(&root.join("a"), "ses_a", 7000, "a two");
     let out = w.ok(&["export"]);
     assert!(
-        out.stdout.contains("6 session(s), 4 file(s) written"),
+        out.stdout.contains("7 session(s), 4 file(s) written"),
         "{}",
         out.stdout
     );
@@ -382,4 +423,32 @@ fn a_box_lists_every_session() {
         !base.contains("far.jsonl") && base.contains("near.jsonl"),
         "{base}"
     );
+}
+
+/// `down` refuses over its own sessions only: what the export misses of another stew is a
+/// warning.
+#[test]
+fn down_waits_only_for_its_own_sessions() {
+    let t = setup();
+    let w = &t.w;
+    let mine = w.new_stew(&[]);
+    let other = w.new_stew(&[]);
+    // listing fails in the other stew's root only
+    fs::write(t.fix.join("fail-in"), w.root(&other).to_str().unwrap()).unwrap();
+    let r = w.ok(&["down", &mine]);
+    assert!(!w.root(&mine).exists());
+    assert!(
+        r.stderr
+            .contains("sessions not exported: opencode session list in"),
+        "{}",
+        r.stderr
+    );
+    let r = w.stew(&["down", &other]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(
+        r.stderr.contains("exporting the sessions failed"),
+        "{}",
+        r.stderr
+    );
+    assert!(w.root(&other).exists());
 }

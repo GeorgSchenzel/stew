@@ -59,6 +59,23 @@ pub struct Meta {
     /// claude: the jsonl's sha256 as listed (what tells a changed session).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// claude: a sub-agent of `session`, by its file's name (`agent-<id>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<String>,
+}
+
+/// Something the export could not do, and the stew whose sessions it concerns (`None`:
+/// it can't be told).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Problem {
+    pub stew: Option<String>,
+    pub text: String,
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
 }
 
 /// What one site's export did.
@@ -69,7 +86,7 @@ pub struct Report {
     /// Content or metadata files written (changed or new).
     pub written: usize,
     /// What could not be listed or sent: the export is incomplete.
-    pub problems: Vec<String>,
+    pub problems: Vec<Problem>,
 }
 
 pub enum Exported {
@@ -205,6 +222,14 @@ fn file_under(base: &str, dir: &str, all: bool) -> Option<(String, String)> {
     Some((first.to_string(), inner.to_string()))
 }
 
+/// The stew the problems about `dir` concern (`None` for none named).
+fn concerns(base: &str, dir: &str) -> Option<String> {
+    if dir.is_empty() {
+        return None;
+    }
+    file_under(base, dir, true).map(|(stew, _)| stew)
+}
+
 /// An opencode session found in a list.
 struct OcSession {
     /// The dir its list ran in (what `send` runs export in).
@@ -212,10 +237,35 @@ struct OcSession {
     meta: Meta,
 }
 
-/// A claude session found by `list`.
+/// A claude session (or a sub-agent's) found by `list`.
 struct ClaudeSession {
     file: String,
+    /// Its name in the checkout, without the extension: `claude-<session>`, or
+    /// `claude-<session>/subagents/<agent>` for a sub-agent.
+    key: String,
     meta: Meta,
+}
+
+/// A claude file's session, sub-agent and key: `<project>/<session>.jsonl`, or
+/// `<project>/<session>/subagents/<agent>.jsonl`; `None` for a name that can't be a file's.
+fn claude_key(file: &str) -> Option<(String, Option<String>, String)> {
+    let p = Path::new(file);
+    let stem = p.file_name()?.to_str()?.strip_suffix(".jsonl")?;
+    let parent = p.parent()?;
+    let (session, sub) = if parent.file_name()?.to_str()? == "subagents" {
+        let session = parent.parent()?.file_name()?.to_str()?;
+        (session, Some(stem))
+    } else {
+        (stem, None)
+    };
+    if !session_ok(session) || !sub.is_none_or(session_ok) {
+        return None;
+    }
+    let key = match sub {
+        Some(a) => format!("claude-{session}/subagents/{a}"),
+        None => format!("claude-{session}"),
+    };
+    Some((session.to_string(), sub.map(String::from), key))
 }
 
 pub struct Transcripts {
@@ -265,15 +315,17 @@ impl Transcripts {
         serde_json::from_slice(&text).ok()
     }
 
-    /// Writes `content` to `<id>/<name>` unless it is there already; true when written.
+    /// Writes `content` to `<id>/<name>` (`name` may have dirs) unless it is there already;
+    /// true when written.
     fn put(&self, id: &str, name: &str, content: &[u8]) -> Result<bool> {
         let path = self.path(id, name);
         if fs::read(&path).is_ok_and(|old| old == content) {
             return Ok(false);
         }
-        let dir = self.dir.join(id);
-        fs::create_dir_all(&dir)?;
-        let tmp = dir.join(format!(".{name}.tmp"));
+        let dir = path.parent().ok_or_else(|| fail!("bad transcript path"))?;
+        fs::create_dir_all(dir)?;
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        let tmp = dir.join(format!(".{file}.tmp"));
         fs::write(&tmp, content)?;
         fs::rename(&tmp, &path)?;
         Ok(true)
@@ -412,35 +464,36 @@ pub fn export(
                 "C" if f.len() == 4 => {
                     let base = base.as_deref().unwrap_or("/");
                     let file = &f[1];
-                    let stem = Path::new(file)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .and_then(|n| n.strip_suffix(".jsonl"))
-                        .unwrap_or("");
                     let Some((stew, dir)) = file_under(base, &f[3], all) else {
                         continue;
                     };
-                    if !session_ok(stem) {
-                        report
-                            .problems
-                            .push(format!("claude session {file}: a bad name"));
+                    let Some((session, subagent, key)) = claude_key(file) else {
+                        report.problems.push(Problem {
+                            stew: Some(stew),
+                            text: format!("claude session {file}: a bad name"),
+                        });
                         continue;
-                    }
+                    };
                     claude.push(ClaudeSession {
                         file: file.clone(),
+                        key,
                         meta: Meta {
                             agent: "claude".into(),
                             version: None,
                             stew,
-                            session: stem.to_string(),
+                            session,
                             dir,
                             created: None,
                             updated: None,
                             sha256: Some(f[2].clone()),
+                            subagent,
                         },
                     });
                 }
-                "E" => report.problems.push(f[1..].join(" ")),
+                "E" if f.len() >= 3 => report.problems.push(Problem {
+                    stew: concerns(base.as_deref().unwrap_or("/"), &f[1]),
+                    text: f[2..].join(" "),
+                }),
                 _ => return Err(fail!("bad export line: {}", f.join("\t"))),
             },
             Rec::Blob(f, bytes) if f[0] == "O" && f.len() == 2 => lists.push((f[1].clone(), bytes)),
@@ -458,27 +511,32 @@ pub fn export(
         let list: Vec<Value> = match serde_json::from_slice(&bytes) {
             Ok(Value::Array(a)) => a,
             _ => {
-                report.problems.push(format!(
-                    "opencode session list in {ran}: not a JSON list: {}",
-                    String::from_utf8_lossy(&bytes[..bytes.len().min(120)]).trim()
-                ));
+                report.problems.push(Problem {
+                    stew: concerns(&base, &format!("{base}/{ran}")),
+                    text: format!(
+                        "opencode session list in {ran}: not a JSON list: {}",
+                        String::from_utf8_lossy(&bytes[..bytes.len().min(120)]).trim()
+                    ),
+                });
                 continue;
             }
         };
         for s in list {
+            let dir = s.get("directory").and_then(Value::as_str).unwrap_or("");
             let Some(sid) = s.get("id").and_then(Value::as_str) else {
-                report.problems.push(format!(
-                    "opencode session list in {ran}: a session without id"
-                ));
+                report.problems.push(Problem {
+                    stew: concerns(&base, &format!("{base}/{ran}")),
+                    text: format!("opencode session list in {ran}: a session without id"),
+                });
                 continue;
             };
             if !session_ok(sid) {
-                report
-                    .problems
-                    .push(format!("opencode session {sid}: a bad id"));
+                report.problems.push(Problem {
+                    stew: concerns(&base, dir),
+                    text: format!("opencode session {sid}: a bad id"),
+                });
                 continue;
             }
-            let dir = s.get("directory").and_then(Value::as_str).unwrap_or("");
             let Some((stew, dir)) = file_under(&base, dir, all) else {
                 continue;
             };
@@ -493,6 +551,7 @@ pub fn export(
                     created: oc_time(&s, "created"),
                     updated: oc_time(&s, "updated"),
                     sha256: None,
+                    subagent: None,
                 },
             });
         }
@@ -501,18 +560,17 @@ pub fn export(
 
     // what changed since the last export
     let mut wanted = String::new();
-    let mut by_file: BTreeMap<String, Meta> = BTreeMap::new();
+    let mut by_file: BTreeMap<String, (String, Meta)> = BTreeMap::new();
     for c in claude {
-        let key = format!("claude-{}", c.meta.session);
-        let had = tr.meta(&c.meta.stew, &key);
-        let content = tr.path(&c.meta.stew, &format!("{key}.jsonl"));
+        let had = tr.meta(&c.meta.stew, &c.key);
+        let content = tr.path(&c.meta.stew, &format!("{}.jsonl", c.key));
         if had.as_ref().and_then(|m| m.sha256.as_ref()) == c.meta.sha256.as_ref()
             && content.is_file()
         {
             continue;
         }
         wanted.push_str(&format!("C\t{}\n", c.file));
-        by_file.insert(c.file, c.meta);
+        by_file.insert(c.file, (c.key, c.meta));
     }
     let mut by_id: BTreeMap<String, Meta> = BTreeMap::new();
     for (sid, s) in oc {
@@ -529,6 +587,12 @@ pub fn export(
         return Ok(Exported::Done(report));
     }
 
+    let stew_of = |key: &str| {
+        by_file
+            .get(key)
+            .map(|(_, m)| m.stew.clone())
+            .or_else(|| by_id.get(key).map(|m| m.stew.clone()))
+    };
     let out = driver.exec_site(
         &sh(EXPORT, &["send"]),
         Some(wanted.as_bytes()),
@@ -544,24 +608,37 @@ pub fn export(
     let mut answered = BTreeSet::new();
     for rec in recs {
         match rec {
-            Rec::Line(f) if f[0] == "E" => report.problems.push(f[1..].join(" ")),
+            Rec::Line(f) if f[0] == "E" && f.len() >= 3 => report.problems.push(Problem {
+                stew: concerns(&base, &f[1]),
+                text: f[2..].join(" "),
+            }),
             Rec::Line(f) if f[0] == "N" && f.len() == 3 => {
-                report.problems.push(format!("{} not sent: {}", f[1], f[2]));
+                report.problems.push(Problem {
+                    stew: stew_of(&f[1]),
+                    text: format!("{} not sent: {}", f[1], f[2]),
+                });
                 answered.insert(f[1].clone());
             }
             Rec::Blob(f, bytes) if f.len() == 3 && f[0] == "F" && f[1] == "C" => {
-                let Some(mut meta) = by_file.get(&f[2]).cloned() else {
+                let Some((key, mut meta)) = by_file.get(&f[2]).cloned() else {
                     return Err(fail!("the export sent {}, which was not asked for", f[2]));
                 };
                 let (version, created, updated) = claude_facts(&bytes);
                 meta.version = version;
                 meta.created = created;
                 meta.updated = updated;
-                let key = format!("claude-{}", meta.session);
                 report.written +=
                     usize::from(tr.put(&meta.stew, &format!("{key}.jsonl"), &bytes)?);
                 report.written += usize::from(tr.put_meta(&meta.stew, &key, &meta)?);
                 answered.insert(f[2].clone());
+            }
+            // a sub-agent's own meta from claude, beside our metadata
+            Rec::Blob(f, bytes) if f.len() == 3 && f[0] == "F" && f[1] == "M" => {
+                let Some((key, meta)) = by_file.get(&f[2]) else {
+                    return Err(fail!("the export sent {}, which was not asked for", f[2]));
+                };
+                report.written +=
+                    usize::from(tr.put(&meta.stew, &format!("{key}.claude-meta.json"), &bytes)?);
             }
             Rec::Blob(f, bytes) if f.len() == 3 && f[0] == "F" && f[1] == "O" => {
                 let Some(meta) = by_id.get(&f[2]) else {
@@ -572,9 +649,10 @@ pub fn export(
                 };
                 answered.insert(f[2].clone());
                 if serde_json::from_slice::<Value>(&bytes).is_err() {
-                    report
-                        .problems
-                        .push(format!("opencode session export {}: not JSON", f[2]));
+                    report.problems.push(Problem {
+                        stew: Some(meta.stew.clone()),
+                        text: format!("opencode session export {}: not JSON", f[2]),
+                    });
                     continue;
                 }
                 let key = format!("opencode-{}", meta.session);
@@ -587,7 +665,10 @@ pub fn export(
     }
     for missing in by_file.keys().chain(by_id.keys()) {
         if !answered.contains(missing) {
-            report.problems.push(format!("{missing} was not sent"));
+            report.problems.push(Problem {
+                stew: stew_of(missing),
+                text: format!("{missing} was not sent"),
+            });
         }
     }
     Ok(Exported::Done(report))

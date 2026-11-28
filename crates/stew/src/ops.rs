@@ -385,7 +385,7 @@ impl Hub {
         // the site's sessions, its own among them (fail-closed: they stay in the box's
         // HOME, but an export that fails now may fail for good)
         progress(&format!("{id}: exporting the sessions on {site}"));
-        match self.export_site(config, driver, &mut warnings) {
+        match self.export_site(config, driver, id, &mut warnings) {
             Ok(()) => {}
             Err(e) if force => warnings.push(format!("sessions not exported (--force): {e}")),
             Err(e) => {
@@ -613,12 +613,15 @@ impl Hub {
         Ok(Some(tr))
     }
 
-    /// The sessions of a site into the checkout, for `down`: an error when the export
-    /// failed or is incomplete. No transcripts repo configured: a warning.
+    /// The sessions of a site into the checkout, for `down` of `id`: an error when the
+    /// export failed, or missed sessions of `id` (or ones it can't tell); what it missed of
+    /// other stews' or unassigned sessions is a warning (they stay where they are, the next
+    /// export tries again). No transcripts repo configured: a warning.
     fn export_site(
         &self,
         config: &Config,
         driver: &dyn Driver,
+        id: &str,
         warnings: &mut Vec<String>,
     ) -> Result<()> {
         let Some(tr) = self.transcripts_ready(config, warnings)? else {
@@ -628,11 +631,22 @@ impl Hub {
             ));
             return Ok(());
         };
-        match transcripts::export(&tr, &self.transcripts, driver, false)? {
-            Exported::NotRunning => Err(fail!("the site is not running")),
-            Exported::Done(r) if r.problems.is_empty() => Ok(()),
-            Exported::Done(r) => Err(fail!("incomplete: {}", r.problems.join("; "))),
+        let r = match transcripts::export(&tr, &self.transcripts, driver, false)? {
+            Exported::NotRunning => return Err(fail!("the site is not running")),
+            Exported::Done(r) => r,
+        };
+        let (own, others): (Vec<_>, Vec<_>) = r
+            .problems
+            .into_iter()
+            .partition(|p| p.stew.as_deref().is_none_or(|s| s == id));
+        for p in others {
+            warnings.push(format!("sessions not exported: {p}"));
         }
+        if own.is_empty() {
+            return Ok(());
+        }
+        let own: Vec<String> = own.iter().map(ToString::to_string).collect();
+        Err(fail!("incomplete: {}", own.join("; ")))
     }
 
     /// Commits the checkout (`now`, else daily) and pushes what the remote lacks; failures

@@ -6,18 +6,25 @@
 # the base or below: a host, whose HOME has more than stews).
 # list prints
 #   R <base>                                     the base (physical path)
-#   C <file> <sha256> <cwd>                      a claude session jsonl and its first cwd
+#   C <file> <sha256> <cwd>                      a claude session jsonl, or a sub-agent's
+#                                                (<project>/<session>/subagents/*.jsonl),
+#                                                and its first cwd (a sub-agent's: else its
+#                                                session's)
 #   V opencode <version>
 #   O <dir> <n> + n bytes + newline              `opencode session list --format json` run
 #                                                in <dir> (relative to the base): the base,
 #                                                each stew's root, and one clone of each
 #                                                repo (a list names its project's sessions)
-#   E <message>                                  something that could not be listed
+#   E <dir> <message>                            something that could not be listed, and
+#                                                the dir it concerns (empty: none)
 # send reads `C <file>` and `O <dir> <session>` lines and prints for each
 #   F C <file> <n> + n bytes + newline           the file as it is now
+#   F M <file> <n> + n bytes + newline           a sub-agent's: claude's own
+#                                                `<agent>.meta.json` beside it, if there
 #   F O <session> <n> + n bytes + newline        `opencode session export <session>`
 #   N <file or session> <message>                what could not be sent
 # Fields are tab-separated. Nothing is written in the base: temporary files go to mktemp.
+# Tool outputs (`<session>/tool-results/`) are never read.
 set -u
 export GIT_TERMINAL_PROMPT=0
 tab=$(printf '\t')
@@ -39,8 +46,11 @@ oneline() {
 	printf '%s' "$*" | tr '\t\n' '  '
 }
 
+# err <dir it concerns, or ""> <message…>
 err() {
-	printf 'E\t%s\n' "$(oneline "$*")"
+	d=$1
+	shift
+	printf 'E\t%s\t%s\n' "$(oneline "$d")" "$(oneline "$*")"
 }
 
 # opencode in its own private server (--standalone): no background service is left behind
@@ -64,16 +74,20 @@ list)
 				*) continue ;;
 				esac
 			fi
-			for f in "$d"/*.jsonl; do
+			for f in "$d"/*.jsonl "$d"/*/subagents/*.jsonl; do
 				[ -f "$f" ] && [ ! -L "$f" ] || continue
 				case $f in *"$tab"* | *"$nl"*) continue ;; esac
 				# the encoding is lossy (dir-a and dir/a look the same): the cwd decides
 				cwd=$(grep -m1 -o '"cwd":"[^"]*"' "$f" | sed 's/^"cwd":"//; s/"$//')
+				case $f in */subagents/*)
+					[ -n "$cwd" ] || cwd=$(grep -m1 -o '"cwd":"[^"]*"' "${f%/subagents/*}.jsonl" 2>/dev/null | sed 's/^"cwd":"//; s/"$//')
+					;;
+				esac
 				if [ "$scope" = base ]; then
 					case $cwd in "$base" | "$base"/*) ;; *) continue ;; esac
 				fi
 				sum=$(sha256sum <"$f") || {
-					err "cannot read $f"
+					err "$cwd" "cannot read $f"
 					continue
 				}
 				printf 'C\t%s\t%s\t%s\n' "$f" "${sum%% *}" "$cwd"
@@ -108,7 +122,7 @@ list)
 			if (cd "$d" && oc session list --format json -n 1000000) >"$tmp/l" 2>"$tmp/e"; then
 				emit "O$tab$d" "$tmp/l"
 			else
-				err "opencode session list in $d failed: $(tail -n 3 "$tmp/e")"
+				err "$base/$d" "opencode session list in $d failed: $(tail -n 3 "$tmp/e")"
 			fi
 		done
 	fi
@@ -120,6 +134,13 @@ send)
 			# a copy first: a session written to meanwhile can't change the count
 			if [ -f "$a" ] && [ ! -L "$a" ] && cp "$a" "$tmp/x" 2>"$tmp/e"; then
 				emit "F${tab}C$tab$a" "$tmp/x"
+				case $a in */subagents/*.jsonl)
+					m=${a%.jsonl}.meta.json
+					if [ -f "$m" ] && [ ! -L "$m" ] && cp "$m" "$tmp/m" 2>/dev/null; then
+						emit "F${tab}M$tab$a" "$tmp/m"
+					fi
+					;;
+				esac
 			else
 				printf 'N\t%s\t%s\n' "$a" "cannot read it: $(oneline "$(tail -n 3 "$tmp/e" 2>/dev/null)")"
 			fi
@@ -131,12 +152,12 @@ send)
 				printf 'N\t%s\t%s\n' "$b" "opencode session export in $a failed: $(oneline "$(tail -n 3 "$tmp/e")")"
 			fi
 			;;
-		*) err "bad request line: $kind" ;;
+		*) err "" "bad request line: $kind" ;;
 		esac
 	done
 	;;
 *)
-	err "usage: list <all|base> | send"
+	err "" "usage: list <all|base> | send"
 	exit 2
 	;;
 esac
