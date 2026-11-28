@@ -599,9 +599,13 @@ mod tests {
 
     #[test]
     fn parses_records() {
-        let out = b"R\t/w\nO\t.\t3\n[1]\nC\t/h/a.jsonl\tab\t/w\nF\tC\t/h/a.jsonl\t2\n{}\nDONE\n";
+        let out = b"R\t/w\nO\t.\t3\n[1]\nC\t/h/a.jsonl\tab\t/w\nF\tC\t/h/a.jsonl\t2\n{}\nN\tses_1\tgone\nDONE\n";
         let r = records(out).unwrap();
-        assert_eq!(r.len(), 4);
+        assert_eq!(r.len(), 5);
+        assert_eq!(
+            r[4],
+            Rec::Line(vec!["N".into(), "ses_1".into(), "gone".into()])
+        );
         assert_eq!(
             r[1],
             Rec::Blob(vec!["O".into(), ".".into()], b"[1]".to_vec())
@@ -630,6 +634,26 @@ mod tests {
         ] {
             assert!(records(bad).is_err(), "{:?}", String::from_utf8_lossy(bad));
         }
+    }
+
+    #[test]
+    fn sessions_are_filed_by_root() {
+        let f = |dir, all| file_under("/w", dir, all);
+        let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        assert_eq!(f("/w/brisk-otter", false), pair("brisk-otter", "."));
+        assert_eq!(
+            f("/w/brisk-otter/app/src", true),
+            pair("brisk-otter", "app/src")
+        );
+        assert_eq!(f("/w", false), pair(UNASSIGNED, "/w"));
+        assert_eq!(
+            f("/w/Not_An_Id/x", false),
+            pair(UNASSIGNED, "/w/Not_An_Id/x")
+        );
+        // outside the site's dir: a box's, never a host's
+        assert_eq!(f("/home/me", true), pair(UNASSIGNED, "/home/me"));
+        assert_eq!(f("/home/me", false), None);
+        assert_eq!(f("/wx/a-b", false), None);
     }
 
     #[test]

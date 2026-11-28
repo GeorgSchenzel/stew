@@ -1,0 +1,385 @@
+//! Sessions export, one pass per site: fixture claude sessions under the test's HOME, a
+//! stand-in `opencode` (never a real agent or real sessions), a bare transcripts remote;
+//! through `stew export` and `stew down`.
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use common::{World, script};
+use serde_json::Value;
+
+/// `opencode` as the export uses it, its fixtures in `<its dir>/../oc`: `--version`;
+/// `session list --format json`, listing a session of another dir always and those in
+/// `sessions` (`<dir>\t<id>\t<updated>`) whose dir is under the cwd (one project for all,
+/// as a dir without a repo is); `session export <id>` printing `<id>.json`. Every call is
+/// logged; without `--standalone` it fails; with `fail` present it fails.
+const OPENCODE: &str = r#"#!/bin/sh
+fix=$(dirname "$0")/../oc
+d=$(pwd -P)
+printf '%s\t%s\n' "$d" "$*" >>"$fix/calls"
+if [ "$1" = --version ]; then echo "opencode v9.9.9"; exit 0; fi
+case " $* " in *" --standalone "*) ;; *) echo "not standalone" >&2; exit 9 ;; esac
+if [ -e "$fix/fail" ]; then echo "it broke" >&2; exit 3; fi
+case "$1 $2" in
+"session list")
+	printf '[{"id":"ses_foreign","title":"x","updated":1,"created":1,"projectId":"g","directory":"/elsewhere"}'
+	tab=$(printf '\t')
+	while IFS=$tab read -r dir id up; do
+		printf ',{"id":"%s","title":"t","updated":%s,"created":1000,"projectId":"p","directory":"%s"}' "$id" "$up" "$dir"
+	done <"$fix/sessions"
+	printf ']\n'
+	;;
+"session export") cat "$fix/$3.json" ;;
+*) echo "unexpected: $*" >&2; exit 2 ;;
+esac
+"#;
+
+struct T {
+    w: World,
+    fix: PathBuf,
+}
+
+fn setup() -> T {
+    let mut w = World::new("");
+    let bin = w.env.base.join("bin");
+    let fix = w.env.base.join("oc");
+    fs::create_dir_all(&fix).unwrap();
+    fs::write(fix.join("sessions"), "").unwrap();
+    script(&bin.join("opencode"), OPENCODE);
+    w.path.push(bin);
+    w.start();
+    T { w, fix }
+}
+
+impl T {
+    /// A file on the transcripts remote's main, if there.
+    fn pushed(&self, file: &str) -> Option<String> {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C")
+            .arg(&self.w.transcripts)
+            .args(["show", &format!("main:{file}")]);
+        self.w.env.envs(&mut cmd);
+        let out = cmd.output().unwrap();
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    fn calls(&self) -> String {
+        fs::read_to_string(self.fix.join("calls")).unwrap_or_default()
+    }
+
+    fn exports(&self) -> usize {
+        self.calls().matches("session export").count()
+    }
+
+    /// A claude session jsonl under `~/.claude/projects/<cwd encoded>/`.
+    fn claude(&self, session: &str, cwd: &Path, lines: &[&str]) -> PathBuf {
+        let enc: String = cwd
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let d = self.w.env.home.join(".claude/projects").join(enc);
+        fs::create_dir_all(&d).unwrap();
+        let f = d.join(format!("{session}.jsonl"));
+        let mut text = String::from("{\"type\":\"summary\",\"summary\":\"s\"}\n");
+        for (i, l) in lines.iter().enumerate() {
+            text.push_str(&format!(
+                "{{\"cwd\":\"{}\",\"sessionId\":\"{session}\",\"version\":\"2.1.{i}\",\"timestamp\":\"2026-11-15T10:00:0{i}.000Z\",\"message\":\"{l}\"}}\n",
+                cwd.display()
+            ));
+        }
+        fs::write(&f, text).unwrap();
+        f
+    }
+
+    fn oc_session(&self, dir: &Path, id: &str, updated: u64, body: &str) {
+        let list = fs::read_to_string(self.fix.join("sessions")).unwrap();
+        let mut lines: Vec<String> = list
+            .lines()
+            .filter(|l| !l.contains(&format!("\t{id}\t")))
+            .map(String::from)
+            .collect();
+        lines.push(format!("{}\t{id}\t{updated}", dir.display()));
+        fs::write(self.fix.join("sessions"), lines.join("\n") + "\n").unwrap();
+        fs::write(
+            self.fix.join(format!("{id}.json")),
+            format!("{{\"info\":{{\"id\":\"{id}\"}},\"messages\":[\"{body}\"]}}\n"),
+        )
+        .unwrap();
+    }
+}
+
+fn json(text: &str) -> Value {
+    serde_json::from_str(text).unwrap()
+}
+
+#[test]
+fn sessions_are_filed_by_the_stew_they_ran_in() {
+    let t = setup();
+    let w = &t.w;
+    let a = w.env.remote("a", &["main"], "main");
+    let id = w.new_stew(&[a.to_str().unwrap()]);
+    let root = w.root(&id);
+    let r = root.to_str().unwrap();
+
+    // in the root and in a clone: its own; in the site's dir itself: unassigned; another
+    // stew's root whose encoding looks like a subdir: that one's; elsewhere on the host:
+    // not the site's
+    let s1 = t.claude("s1", &root, &["hi", "there"]);
+    t.claude("s2", &root.join("a"), &["in a"]);
+    let lookalike = w.stews.join(format!("{id}-x"));
+    t.claude("s3", &lookalike, &["other"]);
+    t.claude("s4", Path::new("/elsewhere"), &["far"]);
+    t.claude("s5", &w.stews, &["between"]);
+    t.oc_session(&root, "ses_root", 5000, "root one");
+    t.oc_session(&root.join("a"), "ses_a", 6000, "a one");
+
+    let out = w.ok(&["export"]);
+    assert!(
+        out.stdout.contains("t: 6 session(s), 12 file(s) written"),
+        "{}{}",
+        out.stdout,
+        out.stderr
+    );
+    assert!(
+        out.stdout.contains("t2: not running, skipped"),
+        "{}",
+        out.stdout
+    );
+    // the first export commits (nothing was committed before) and pushes
+    assert_eq!(
+        t.pushed(&format!("{id}/claude-s1.jsonl")).as_deref(),
+        Some(fs::read_to_string(&s1).unwrap().as_str())
+    );
+    let meta = json(&t.pushed(&format!("{id}/claude-s1.meta.json")).unwrap());
+    assert_eq!(meta["agent"], "claude");
+    assert_eq!(meta["version"], "2.1.1");
+    assert_eq!(meta["stew"], id.as_str());
+    assert_eq!(meta["session"], "s1");
+    assert_eq!(meta["dir"], ".");
+    assert_eq!(meta["created"], "2026-11-15T10:00:00.000Z");
+    assert_eq!(meta["updated"], "2026-11-15T10:00:01.000Z");
+    assert_eq!(
+        json(&t.pushed(&format!("{id}/claude-s2.meta.json")).unwrap())["dir"],
+        "a"
+    );
+    assert!(t.pushed(&format!("{id}-x/claude-s3.jsonl")).is_some());
+    let meta = json(&t.pushed("unassigned/claude-s5.meta.json").unwrap());
+    // unassigned: where it ran, as it is
+    assert_eq!(meta["stew"], "unassigned");
+    assert_eq!(meta["dir"], w.stews.to_str().unwrap());
+    let meta = json(&t.pushed(&format!("{id}/opencode-ses_a.meta.json")).unwrap());
+    assert_eq!(meta["agent"], "opencode");
+    assert_eq!(meta["version"], "opencode v9.9.9");
+    assert_eq!(meta["dir"], "a");
+    assert_eq!(meta["created"], "1970-01-01T00:00:01.000Z");
+    assert_eq!(meta["updated"], "1970-01-01T00:00:06.000Z");
+    assert!(
+        t.pushed(&format!("{id}/opencode-ses_root.json"))
+            .unwrap()
+            .contains("root one")
+    );
+    let tree = w.git(&w.transcripts, &["ls-tree", "-r", "--name-only", "main"]);
+    assert!(
+        !tree.contains("s4") && !tree.contains("ses_foreign"),
+        "{tree}"
+    );
+    // nothing absolute of the host in a stew's metadata
+    assert!(
+        !t.pushed(&format!("{id}/claude-s1.meta.json"))
+            .unwrap()
+            .contains(r)
+    );
+    // one pass: lists in the site's dir, each stew's root and one clone per repo (notes
+    // and a), exports in the dir its list ran in, all standalone
+    let calls = t.calls();
+    let base = w.stews.display();
+    for want in [
+        format!("{base}\tsession list --format json"),
+        format!("{r}\tsession list"),
+        format!("{r}/a\tsession list"),
+        format!("{r}/notes\tsession list"),
+    ] {
+        assert!(calls.contains(&want), "{want}: {calls}");
+    }
+    assert!(
+        calls.contains("\tsession export ses_a --standalone"),
+        "{calls}"
+    );
+
+    // unchanged: nothing sent again, nothing written
+    let before = t.exports();
+    let out = w.ok(&["export"]);
+    assert!(
+        out.stdout.contains("6 session(s), 0 file(s) written"),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(t.exports(), before);
+
+    // changed: written, but a timer run commits only daily; --push at once
+    t.claude("s1", &root, &["hi", "there", "more"]);
+    t.oc_session(&root.join("a"), "ses_a", 7000, "a two");
+    let out = w.ok(&["export"]);
+    assert!(
+        out.stdout.contains("6 session(s), 4 file(s) written"),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(t.exports(), before + 1);
+    assert!(
+        !t.pushed(&format!("{id}/claude-s1.jsonl"))
+            .unwrap()
+            .contains("more")
+    );
+    w.ok(&["export", "--push"]);
+    assert!(
+        t.pushed(&format!("{id}/claude-s1.jsonl"))
+            .unwrap()
+            .contains("more")
+    );
+    assert!(
+        t.pushed(&format!("{id}/opencode-ses_a.json"))
+            .unwrap()
+            .contains("a two")
+    );
+
+    // down: a failing export refuses (nothing taken down); fixed, it exports and pushes
+    w.sh(&root, "git -C notes push -q");
+    t.claude("s1", &root, &["six"]);
+    t.oc_session(&root, "ses_root", 9000, "root two");
+    fs::write(t.fix.join("fail"), "").unwrap();
+    let res = w.stew(&["down", &id]);
+    assert_eq!(res.code, 2, "{}", res.stderr);
+    assert!(
+        res.stderr.contains("exporting the sessions failed"),
+        "{}",
+        res.stderr
+    );
+    assert!(root.is_dir());
+    fs::remove_file(t.fix.join("fail")).unwrap();
+    let res = w.ok(&["down", &id]);
+    assert!(!root.exists(), "{}", res.stderr);
+    assert!(
+        t.pushed(&format!("{id}/claude-s1.jsonl"))
+            .unwrap()
+            .contains("six")
+    );
+    assert!(
+        t.pushed(&format!("{id}/opencode-ses_root.json"))
+            .unwrap()
+            .contains("root two")
+    );
+}
+
+#[test]
+fn incomplete_exports_and_no_transcripts_repo() {
+    let t = setup();
+    let w = &t.w;
+    let id = w.new_stew(&[]);
+    let root = w.root(&id);
+    t.oc_session(&root, "ses_x", 1, "x");
+
+    // --force goes down without its sessions, and says so
+    fs::write(t.fix.join("fail"), "").unwrap();
+    let res = w.ok(&["down", "--force", &id]);
+    assert!(
+        res.stderr.contains("sessions not exported (--force)"),
+        "{}",
+        res.stderr
+    );
+    assert!(!root.exists());
+    fs::remove_file(t.fix.join("fail")).unwrap();
+
+    // a bad listing is incomplete, never silently empty
+    w.ok(&["up", &id]);
+    script(
+        &w.env.base.join("bin/opencode"),
+        "#!/bin/sh\n[ \"$1\" = --version ] && echo v1 && exit 0\necho 'No sessions, but not JSON'\n",
+    );
+    let out = w.ok(&["export"]);
+    assert!(out.stdout.contains("(incomplete)"), "{}", out.stdout);
+    assert!(out.stderr.contains("not a JSON list"), "{}", out.stderr);
+    let res = w.stew(&["down", &id]);
+    assert_eq!(res.code, 2, "{}", res.stderr);
+    assert!(root.is_dir());
+
+    // a session gone between the list and the send: said not sent, once
+    let gone = t.claude("s9", &root, &["x"]);
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", stew::transcripts::EXPORT, "stew", "send"])
+        .current_dir(&w.stews)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    w.env.envs(&mut cmd);
+    cmd.env("PATH", w.path_var());
+    fs::remove_file(&gone).unwrap();
+    let mut child = cmd.spawn().unwrap();
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("C\t{}\n", gone.display()).as_bytes())
+        .unwrap();
+    let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    assert!(
+        out.starts_with(&format!("N\t{}\tcannot read it", gone.display())),
+        "{out}"
+    );
+    assert!(out.ends_with("DONE\n"), "{out}");
+
+    // without `transcripts:`: export refuses, down warns and goes on
+    let config = w.env.home.join(".config/stew/config.yaml");
+    let text: String = fs::read_to_string(&config)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("transcripts:"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(&config, text).unwrap();
+    let res = w.stew(&["export"]);
+    assert_eq!(res.code, 1);
+    assert!(res.stderr.contains("no transcripts repo"), "{}", res.stderr);
+    let res = w.ok(&["down", &id]);
+    assert!(
+        res.stderr.contains("sessions are not exported"),
+        "{}",
+        res.stderr
+    );
+    assert!(!root.exists());
+}
+
+/// In a box (scope `all`) every claude session in HOME is listed, wherever it ran.
+#[test]
+fn a_box_lists_every_session() {
+    let t = setup();
+    let w = &t.w;
+    t.claude("far", Path::new("/elsewhere"), &["x"]);
+    t.claude("near", &w.stews.join("brisk-otter"), &["y"]);
+    fs::create_dir_all(&w.stews).unwrap();
+    let list = |scope: &str| {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", stew::transcripts::EXPORT, "stew", "list", scope])
+            .current_dir(&w.stews);
+        w.env.envs(&mut cmd);
+        // the stand-in opencode, never one of the host's
+        cmd.env("PATH", w.path_var());
+        String::from_utf8(cmd.output().unwrap().stdout).unwrap()
+    };
+    let all = list("all");
+    assert!(
+        all.contains("far.jsonl") && all.contains("near.jsonl"),
+        "{all}"
+    );
+    let base = list("base");
+    assert!(
+        !base.contains("far.jsonl") && base.contains("near.jsonl"),
+        "{base}"
+    );
+}
