@@ -62,13 +62,16 @@ pub fn parse(out: &str) -> Result<Check> {
     Ok(check)
 }
 
-/// The pushed check of a stew's root (a stopped box is booted for it). An error when the check couldn't
-/// run or finish: that means "not verified".
-pub fn check(driver: &dyn Driver, id: &str) -> Result<Check> {
+/// The pushed check of a stew's root, or with `clone` of that clone only (a stopped box is
+/// booted for it). An error when the check couldn't run or finish: that means "not
+/// verified".
+pub fn check(driver: &dyn Driver, id: &str, clone: Option<&str>) -> Result<Check> {
     let local = if driver.sandbox() { "none" } else { "outside" };
+    let mut args = vec![local];
+    args.extend(clone);
     let out = driver.exec(
         id,
-        &sh(INSPECT, &[local]),
+        &sh(INSPECT, &args),
         None,
         None,
         false,

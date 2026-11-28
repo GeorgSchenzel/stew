@@ -61,8 +61,8 @@ pub fn ls_remote(remote: &str) -> Result<RemoteRefs> {
     Ok(RemoteRefs::parse(&out))
 }
 
-/// `ls_remote` for every remote, in parallel.
-pub fn ls_remotes(remotes: &[&str]) -> Result<Vec<RemoteRefs>> {
+/// `ls_remote` for every remote, in parallel, each with its own result.
+pub fn ls_remotes(remotes: &[&str]) -> Vec<Result<RemoteRefs>> {
     std::thread::scope(|s| {
         let jobs: Vec<_> = remotes
             .iter()

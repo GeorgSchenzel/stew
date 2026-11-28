@@ -29,11 +29,13 @@ Notes (`notes/`, a git clone of `stew/<id>`: commit and push it like code, with 
 
 Repos: plain git. Branch (any name), commit, push as the work needs; pushing is how work
 leaves the box, and the stew is only taken down once everything is pushed.
-- `stew add <repo>`: clone a repo into this stew, by URL or by the name of one a stew has
-  used (`stew repos` lists them; `owner/name` when two share a name).
+- `stew repo add <repo>`: clone a repo into this stew, by URL or by the name of one a stew
+  has used (`stew repo ls` lists them; `owner/name` when two share a name).
+- `stew repo drop <repo>`: take a repo (its dir's name) out of this stew; refused while its
+  clone has unpushed work.
 - A repo no stew has used: find it with `gh` (GitHub) or `glab` (GitLab), which have this
   box's token (`gh repo list <owner>`, `gh search repos <words>`, `glab repo list`), then
-  `stew add <url>`.
+  `stew repo add <url>`.
 
 Other stews:
 - `stew status [--json]`: every stew by state, where it is placed, blocked or not, its

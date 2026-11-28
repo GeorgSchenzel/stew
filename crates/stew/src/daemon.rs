@@ -36,7 +36,7 @@ pub struct Hub {
     busy: Mutex<BTreeSet<String>>,
 }
 
-/// How old the mirror may be for status, `repos` and resolving a repo's name.
+/// How old the mirror may be for status, `repo ls` and resolving a repo's name.
 pub const FETCH_TTL: Duration = Duration::from_secs(15);
 
 impl Hub {
@@ -104,11 +104,9 @@ impl Hub {
             ),
             Call::Up { id, site } => self.up(&config, &id, site.as_deref()),
             Call::Down { id, force } => self.down(&config, &id, force),
-            Call::Add { id, repo } => {
-                let id = id.as_deref().or(caller).ok_or_else(|| {
-                    fail!("which stew? (`stew add <id> <repo>`, or run it in a stew)")
-                })?;
-                self.add(&config, id, &repo)
+            Call::RepoAdd { id, repo } => self.add(&config, own(id.as_deref(), caller)?, &repo),
+            Call::RepoDrop { id, repo, force } => {
+                self.drop_repo(&config, own(id.as_deref(), caller)?, &repo, force)
             }
             Call::Agent {
                 id,
@@ -117,7 +115,7 @@ impl Hub {
                 task,
             } => self.agent(&config, &id, agent.as_deref(), model.as_deref(), &task),
             Call::Status { id } => self.status(&config, id.as_deref()),
-            Call::Repos => self.repos(&config),
+            Call::RepoLs => self.repos(&config),
             Call::Attach { agent } => self.attach(&agent),
             Call::Where {
                 id,
@@ -179,6 +177,12 @@ impl Hub {
     pub fn mirror_changed(&self) {
         *self.mirror_lock() = None;
     }
+}
+
+/// The stew a `repo` call names, else the caller's own.
+fn own<'a>(id: Option<&'a str>, caller: Option<&'a str>) -> Result<&'a str> {
+    id.or(caller)
+        .ok_or_else(|| fail!("which stew? (`stew repo … <id> <repo>`, or run it in a stew)"))
 }
 
 /// The socket systemd passed (socket activation: `LISTEN_PID` is us, `LISTEN_FDS` ≥ 1:

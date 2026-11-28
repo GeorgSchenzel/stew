@@ -1,5 +1,5 @@
 //! The core on the host driver against scratch remotes: `new` (placed and backlog), the lock
-//! hook, `up`/`down` and back, `down` refusing unpushed work, `add`, and the protocol
+//! hook, `up`/`down` and back, `down` refusing unpushed work, `repo add` and `repo drop`, and the protocol
 //! version. The hub's hc core is not running here: connecting a stew is a warning.
 
 mod common;
@@ -362,7 +362,7 @@ fn down_refuses_unpushed_work() {
     assert_ne!(w.stew(&["down", &id]).code, 0);
 }
 
-/// `add` by URL and by the name of a repo some stew's lock has; from the host with an id,
+/// `repo add` by URL and by the name of a repo some stew's lock has; from the host with an id,
 /// in a stew without.
 #[test]
 fn add_by_url_and_name() {
@@ -376,30 +376,34 @@ fn add_by_url_and_name() {
     let id = w.new_stew(&[]);
     let root = w.root(&id);
 
-    w.ok(&["add", &id, "a"]);
+    w.ok(&["repo", "add", &id, "a"]);
     assert_eq!(
         w.git(&root.join("a"), &["remote", "get-url", "origin"]),
         a.to_str().unwrap()
     );
-    let r = w.stew(&["add", &id, "app"]);
+    let r = w.stew(&["repo", "add", &id, "app"]);
     assert!(r.stderr.contains("give owner/name"), "{}", r.stderr);
-    w.ok(&["add", &id, "x/app"]);
+    w.ok(&["repo", "add", &id, "x/app"]);
     assert_eq!(
         w.git(&root.join("app"), &["remote", "get-url", "origin"]),
         x.to_str().unwrap()
     );
-    let r = w.stew(&["add", &id, "nothing"]);
+    let r = w.stew(&["repo", "add", &id, "nothing"]);
     assert!(r.stderr.contains("give its URL"), "{}", r.stderr);
     // in the stew: its own, by URL
     let b = w.env.remote("b", &["main"], "main");
-    let r = w.stew_in(&["add", b.to_str().unwrap()], &root.join("notes"), None);
+    let r = w.stew_in(
+        &["repo", "add", b.to_str().unwrap()],
+        &root.join("notes"),
+        None,
+    );
     assert_eq!(r.code, 0, "{}", r.stderr);
     assert!(root.join("b/README").is_file());
     // a dir taken, a stew not placed
-    assert_ne!(w.stew(&["add", &id, b.to_str().unwrap()]).code, 0);
-    assert_ne!(w.stew(&["add", "not-placed", "a"]).code, 0);
+    assert_ne!(w.stew(&["repo", "add", &id, b.to_str().unwrap()]).code, 0);
+    assert_ne!(w.stew(&["repo", "add", "not-placed", "a"]).code, 0);
     // outside any stew, no id: which stew?
-    let r = w.stew(&["add", "a"]);
+    let r = w.stew(&["repo", "add", "a"]);
     assert!(r.stderr.contains("which stew"), "{}", r.stderr);
 }
 
@@ -596,4 +600,70 @@ fn up_takes_a_placement_never_recorded() {
         w.git(&root.join("notes"), &["config", "core.hooksPath"])
             .ends_with("stew-hooks")
     );
+}
+
+/// `repo drop`: a placed stew's clone goes after its own pushed check, and the lock with it;
+/// a stew that is not placed gets a new lock on its branch, which is how one with a repo that
+/// is gone can be placed again.
+#[test]
+fn repo_drop() {
+    let w = World::new("");
+    let a = w.env.remote("a", &["main"], "main");
+    let b = w.env.remote("b", &["main"], "main");
+    let id = w.new_stew(&[a.to_str().unwrap(), b.to_str().unwrap()]);
+    let root = w.root(&id);
+
+    // pushed: dropped, and the lock on the branch no longer names it
+    w.ok(&["repo", "drop", &id, "b"]);
+    assert!(!root.join("b").exists());
+    let lock = w.file(&id, "stew.lock").unwrap();
+    assert!(
+        lock.contains("name: 'a'") && !lock.contains("name: 'b'"),
+        "{lock}"
+    );
+
+    // unpushed work in it: refused, the clone stays; --force drops it; in the stew, its own
+    w.sh(&root, "cd a && echo x > x && git add x && git commit -qm x");
+    let r = w.stew_in(&["repo", "drop", "a"], &root.join("notes"), None);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(
+        r.stderr
+            .contains("a: branch main has 1 commit(s) on no remote"),
+        "{}",
+        r.stderr
+    );
+    assert!(root.join("a").exists());
+    // what is not a clone of it
+    assert_ne!(w.stew(&["repo", "drop", &id, "nothing"]).code, 0);
+    assert_ne!(w.stew(&["repo", "drop", &id, "notes"]).code, 0);
+    let r = w.stew_in(&["repo", "drop", "--force", "a"], &root.join("notes"), None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(!root.join("a").exists());
+    assert_eq!(w.file(&id, "stew.lock").unwrap(), "[]\n");
+
+    // not placed, a locked repo gone: `up` says which and how out; `repo drop` writes the lock
+    let gone = w.env.remote("gone", &["main"], "main");
+    let later = w.new_stew(&["--backlog", a.to_str().unwrap(), gone.to_str().unwrap()]);
+    fs::remove_dir_all(&gone).unwrap();
+    let r = w.stew(&["up", &later]);
+    assert_ne!(r.code, 0);
+    assert!(
+        r.stderr.contains("gone: ") && r.stderr.contains(&format!("stew repo drop {later} gone")),
+        "{}",
+        r.stderr
+    );
+    assert_ne!(w.stew(&["repo", "drop", &later, "nothing"]).code, 0);
+    w.ok(&["repo", "drop", &later, "gone"]);
+    let lock = w.file(&later, "stew.lock").unwrap();
+    assert!(
+        lock.contains("name: 'a'") && !lock.contains("gone"),
+        "{lock}"
+    );
+    let subject = w.git(
+        &w.notes,
+        &["log", "-1", "--format=%s", &format!("stew/{later}")],
+    );
+    assert_eq!(subject, "stew: lock without gone");
+    w.ok(&["up", &later]);
+    assert!(w.root(&later).join("a/README").is_file());
 }

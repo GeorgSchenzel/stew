@@ -145,6 +145,53 @@ impl Mirror {
         Ok(String::from_utf8_lossy(&out).trim().to_string())
     }
 
+    /// Writes `stew/<id>`'s `path` (a file of the tool's own: `stew.lock`) as one commit on
+    /// the branch's tip as last fetched, pushed only if the remote still has that tip.
+    pub fn commit_file(&self, id: &str, path: &str, content: &str, message: &str) -> Result<()> {
+        let refname = branch(id);
+        let old = git(&self.dir, ["rev-parse", "--verify", "--quiet", &refname])
+            .map_err(|_| fail!("no stew {id} (no branch stew/{id})"))?;
+        // a scratch index of the mirror's own (callers hold the mirror lock)
+        let index = self.dir.join("stew-index");
+        let index_str = index.to_string_lossy().into_owned();
+        let env = [("GIT_INDEX_FILE", index_str.as_str())];
+        let made = (|| {
+            git_with(&self.dir, ["read-tree", &old], &env, None)?;
+            let sha = self.write(["hash-object", "-w", "--stdin"], content.as_bytes())?;
+            let info = format!("100644,{sha},{path}");
+            git_with(
+                &self.dir,
+                ["update-index", "--add", "--cacheinfo", &info],
+                &env,
+                None,
+            )?;
+            let tree = git_with(&self.dir, ["write-tree"], &env, None)?;
+            let tree = String::from_utf8_lossy(&tree).trim().to_string();
+            let out = git_with(
+                &self.dir,
+                ["commit-tree", &tree, "-p", &old, "-m", message],
+                &self.identity(),
+                None,
+            )?;
+            Ok::<_, crate::error::Error>(String::from_utf8_lossy(&out).trim().to_string())
+        })();
+        let _ = fs::remove_file(&index);
+        let commit = made?;
+        git(
+            &self.dir,
+            [
+                "push",
+                "--quiet",
+                &format!("--force-with-lease={refname}:{old}"),
+                "origin",
+                &format!("{commit}:{refname}"),
+            ],
+        )
+        .map_err(|e| fail!("cannot push stew/{id} (did it move meanwhile? try again): {e}"))?;
+        git(&self.dir, ["update-ref", &refname, &commit])?;
+        Ok(())
+    }
+
     /// stew's own author when git has no identity configured.
     fn identity(&self) -> Vec<(&'static str, &'static str)> {
         if git_ok(&self.dir, ["config", "user.name"]) && git_ok(&self.dir, ["config", "user.email"])

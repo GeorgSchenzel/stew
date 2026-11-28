@@ -36,7 +36,10 @@ It is written by a pre-commit hook in the placed stew's `notes/` clone (`src/scr
 installed by stew in `notes/.git/stew-hooks/` and set by `core.hooksPath` in that clone's
 own config), so every notes commit records the clones beside it. `new` with repos writes a
 first lock from `git ls-remote` (each repo's default branch and its head commit); `down`
-writes and pushes a last one after the pushed check.
+writes and pushes a last one after the pushed check, and checks the branch is then all on
+its remote (any failure refuses `down`; notes/ must be on `stew/<id>`). A partial commit
+(`git commit <paths>`) leaves the lock to the next whole one; a lock the hook left staged
+is no finding of the pushed check.
 
 ## Commands
 The same binary on the host and in a stew. In a stew it talks to `STEW_HUB`
@@ -45,12 +48,13 @@ The same binary on the host and in a stew. In a stew it talks to `STEW_HUB`
 | Command | What |
 |---|---|
 | `new [repos…] [--title t] [--brief f] [--backlog] [--site s] [--start [--agent a] [--model m]]` | an id and its branch; placed unless `--backlog` (on `--site`, else the caller's own site, else the default); `--start` an agent on the brief; prints the id |
-| `up <id> [--site s]` | place it from its lock (a branch's head wins over the locked commit; a branch gone from its remote is cloned at the default, with a warning; a detached HEAD at its commit); placed already: started and reconnected |
-| `down <id> [--force]` | the pushed check, its agents stopped, the site's sessions exported, the check again, the last lock committed and pushed, then off its site; HOME is left alone |
-| `add [<id>] <repo>` | clone a repo into a placed stew (in a stew: its own) |
+| `up <id> [--site s]` | place it from its lock (a branch's head wins over the locked commit; a branch gone from its remote is cloned at the default, with a warning; a detached HEAD at its commit; a locked remote that can't be reached refuses, naming `stew repo drop`); placed already: started and reconnected; a place that is there but was never recorded is taken as it is, what it lacks cloned |
+| `down <id> [--force]` | the pushed check, its agents and everything else in it stopped (bento: `cell stop`; on a host the processes still there are named), the site's sessions exported (refused only over its own), the check again, the last lock committed and pushed, then off its site; HOME is left alone |
+| `repo add [<id>] <repo>` | clone a repo into a placed stew (in a stew: its own) |
+| `repo drop [<id>] <repo> [--force]` | take a repo (its clone's name in the lock) out of a stew: placed, after that clone's pushed check, the clone removed and the lock committed; not placed, a new lock on its branch through the hub's mirror |
 | `agent <id> [--agent a] [--model m] "<task>"` | an agent in a placed stew, a tab of its herdr space |
 | `status [<id>] [--json]` | the board (by state; placement, blocked, summary, repos, last log line), or one stew in full |
-| `repos` | the repos stews have used, from their locks |
+| `repo ls` | the repos stews have used, from their locks |
 | `exec <id> [--no-start] [-t] -- cmd…`, `enter <id>`, `attach <id>/<name>` | run in a placed stew; an agent's terminal |
 | `export [--push]` | every site's sessions to the transcripts repo (hourly) |
 | `skills`, `skill` | the skills dir boxes get; the stew skill |
@@ -86,7 +90,10 @@ the transcripts checkout (`~/.local/share/stew/transcripts`).
   session there (in a box all of HOME; on a host what ran in the site's dir), claude's jsonl
   files and opencode's sessions, filed as `<id>/<agent>-<session>.json[l]` plus
   `.meta.json` by the stew whose root they ran under, the rest as `unassigned/`; hourly
-  and at `down` (which refuses unless it succeeded), committed daily or at once.
+  and at `down` (which refuses unless its own stew's sessions went), committed daily or at
+  once. Claude's sub-agents (`<session>/subagents/<agent>.jsonl`) go to
+  `<id>/claude-<session>/subagents/<agent>.jsonl`, with our `.meta.json` and claude's own as
+  `.claude-meta.json`; tool outputs (`tool-results/`) never.
 - `skills/`: the stew skill and hc's stub; `stew skills` assembles
   `~/.local/share/stew/skills/` from these and the skills of `skills:` (a repo), which
   boxes get copied in at each boot.

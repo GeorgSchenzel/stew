@@ -23,7 +23,7 @@ struct Cli {
 enum Cmd {
     /// A new stew: an id and its notes branch, placed unless --backlog; prints its id
     New {
-        /// URLs, or names of repos a stew has used (`stew repos`)
+        /// URLs, or names of repos a stew has used (`stew repo ls`)
         repos: Vec<String>,
         #[arg(long)]
         title: Option<String>,
@@ -59,11 +59,10 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
-    /// Clone a repo (a URL, or the name of one a stew has used) into a placed stew: `add
-    /// <id> <repo>`, or in a stew `add <repo>`
-    Add {
-        #[arg(num_args = 1..=2, required = true, value_names = ["ID", "REPO"])]
-        args: Vec<String>,
+    /// A stew's repos: add, drop; the repos stews have used
+    Repo {
+        #[command(subcommand)]
+        cmd: RepoCmd,
     },
     /// Start an agent in a placed stew on a task; prints its address
     Agent {
@@ -81,8 +80,6 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// The repos stews have used (from their locks): names `new` and `add` take
-    Repos,
     /// An agent's live terminal (`<id>/<name>`, or a name only one stew has); ctrl+\ leaves it
     Attach { agent: String },
     /// A shell in a placed stew
@@ -115,6 +112,27 @@ enum Cmd {
         #[arg(long)]
         socket: Option<PathBuf>,
     },
+}
+
+#[derive(Subcommand)]
+enum RepoCmd {
+    /// Clone a repo (a URL, or the name of one a stew has used) into a placed stew: `repo
+    /// add <id> <repo>`, or in a stew `repo add <repo>`
+    Add {
+        #[arg(num_args = 1..=2, required = true, value_names = ["ID", "REPO"])]
+        args: Vec<String>,
+    },
+    /// Take a repo (its clone's name in the lock) out of a stew, placed or not: `repo drop
+    /// <id> <repo>`, or in a stew `repo drop <repo>`
+    Drop {
+        #[arg(num_args = 1..=2, required = true, value_names = ["ID", "REPO"])]
+        args: Vec<String>,
+        /// Even with unpushed work in its clone (it is lost)
+        #[arg(long)]
+        force: bool,
+    },
+    /// The repos stews have used (from their locks): names `new` and `repo add` take
+    Ls,
 }
 
 fn main() -> ExitCode {
@@ -185,13 +203,28 @@ fn run(cli: Cli) -> Result<u8> {
         }
         Cmd::Up { id, site } => done(call(&paths, Call::Up { id, site })?),
         Cmd::Down { id, force } => done(call(&paths, Call::Down { id, force })?),
-        Cmd::Add { mut args } => {
+        Cmd::Repo {
+            cmd: RepoCmd::Add { mut args },
+        } => {
             let repo = args.pop().unwrap_or_default();
             done(call(
                 &paths,
-                Call::Add {
+                Call::RepoAdd {
                     id: args.pop(),
                     repo,
+                },
+            )?)
+        }
+        Cmd::Repo {
+            cmd: RepoCmd::Drop { mut args, force },
+        } => {
+            let repo = args.pop().unwrap_or_default();
+            done(call(
+                &paths,
+                Call::RepoDrop {
+                    id: args.pop(),
+                    repo,
+                    force,
                 },
             )?)
         }
@@ -235,8 +268,8 @@ fn run(cli: Cli) -> Result<u8> {
             }
             Ok(0)
         }
-        Cmd::Repos => {
-            let Reply::Repos { repos, warnings } = call(&paths, Call::Repos)? else {
+        Cmd::Repo { cmd: RepoCmd::Ls } => {
+            let Reply::Repos { repos, warnings } = call(&paths, Call::RepoLs)? else {
                 return Err(Error::Fail("unexpected reply from the daemon".into()));
             };
             warn(&warnings);

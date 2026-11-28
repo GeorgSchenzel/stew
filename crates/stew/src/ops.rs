@@ -19,7 +19,7 @@ use crate::state::Placed;
 use crate::transcripts::{self, Exported, Transcripts};
 use crate::url::{looks_like_url, normalize, owner_name, repo_name};
 
-/// How long `add`'s clone may take.
+/// How long `repo add`'s clone may take.
 const ADD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// How long stopping a stew's own runtime core may take at `down`.
@@ -150,7 +150,9 @@ impl Hub {
             .collect::<Result<Vec<_>>>()?;
         let dirs: Vec<String> = remotes.iter().map(|r| repo_name(r).to_string()).collect();
         check_dirs(&dirs)?;
-        let all = ls_remotes(&remotes.iter().map(String::as_str).collect::<Vec<_>>())?;
+        let all = ls_remotes(&remotes.iter().map(String::as_str).collect::<Vec<_>>())
+            .into_iter()
+            .collect::<Result<Vec<_>>>()?;
         // the first lock: each repo's default branch and its commit, as the remote has them
         let lock: Vec<LockEntry> = dirs
             .iter()
@@ -272,7 +274,7 @@ impl Hub {
             ));
         }
         let lock = parse_lock(lock.as_deref().unwrap_or(""))?;
-        let clones = clones_from(&lock, &mut warnings)?;
+        let clones = clones_from(id, &lock, &mut warnings)?;
         let notes_remote = normalize(config.artifacts(&self.paths)?)?;
         let (site, driver) = self.driver(config, site)?;
         self.place(
@@ -480,6 +482,89 @@ impl Hub {
         Ok(Reply::Done { warnings })
     }
 
+    /// Takes a repo out of a stew: `name` is its clone's name in the lock. Placed: the
+    /// pushed check of that clone (refused on unpushed work unless `force`), the clone
+    /// removed, the lock committed and pushed. Not placed: a new lock on its branch,
+    /// through the mirror (the lock is the tool's own file).
+    pub fn drop_repo(&self, config: &Config, id: &str, name: &str, force: bool) -> Result<Reply> {
+        id::check(id)?;
+        check_dirs(&[name.to_string()])?;
+        let mut warnings = Vec::new();
+        let Some(site) = self.placed(id) else {
+            let mirror = self.mirror(config)?;
+            let _last = self.mirror_lock();
+            mirror.ensure()?;
+            mirror.fetch()?;
+            let branch = mirror
+                .branches()?
+                .into_iter()
+                .find(|b| b.id == id)
+                .ok_or_else(|| fail!("no stew {id} (no branch stew/{id})"))?;
+            let [meta, lock, _] = &branch.files;
+            if parse_meta(meta.as_deref().unwrap_or(""))?.is_none() {
+                return Err(fail!(
+                    "stew/{id} is not a stew of this model: its stew.yaml has no `state:`"
+                ));
+            }
+            let mut lock = parse_lock(lock.as_deref().unwrap_or(""))?;
+            let before = lock.len();
+            lock.retain(|e| e.name != name);
+            if lock.len() == before {
+                return Err(fail!("stew {id}'s lock has no repo {name}"));
+            }
+            progress(&format!("{id}: writing its lock without {name}"));
+            mirror.commit_file(
+                id,
+                "stew.lock",
+                &lock_yaml(&lock),
+                &format!("stew: lock without {name}"),
+            )?;
+            return Ok(Reply::Done { warnings });
+        };
+        let (_, driver) = self.driver(config, Some(&site))?;
+        let driver = driver.as_ref();
+        let _busy = self.busy(id)?;
+        progress(&format!(
+            "{id}: checking that everything in {name} is pushed"
+        ));
+        match inspect::check(driver, id, Some(name)) {
+            Ok(check) => {
+                warnings.extend(check.warnings);
+                if !check.findings.is_empty() {
+                    let list = check.findings.join("\n  ");
+                    if !force {
+                        return Err(Error::Refused(format!(
+                            "not everything in {id}'s {name} is pushed, nothing dropped (--force loses it):\n  {list}"
+                        )));
+                    }
+                    warnings.push(format!("lost (--force):\n  {list}"));
+                }
+            }
+            Err(e) if force => warnings.push(format!("not verified (--force): {e}")),
+            Err(e) => {
+                return Err(Error::Refused(format!(
+                    "cannot verify that everything in {id}'s {name} is pushed, nothing dropped: {e}"
+                )));
+            }
+        }
+        progress(&format!("{id}: removing {name}"));
+        let argv = ["rm", "-rf", "--", name].map(String::from);
+        let out = driver.exec(id, &argv, None, None, false, None)?;
+        if !out.ok() {
+            return Err(fail!("removing {name} from {id} failed: {}", out.reason()));
+        }
+        progress(&format!("{id}: committing and pushing its lock"));
+        let out = driver.exec(id, &sh(LOCK, &["commit", id]), None, None, false, None)?;
+        self.mirror_changed();
+        if !out.ok() {
+            warnings.push(format!(
+                "{name} is gone, but its lock is not committed: {} (the next notes commit, or `down`, records it)",
+                out.reason()
+            ));
+        }
+        Ok(Reply::Done { warnings })
+    }
+
     /// A repo argument as a remote: a URL as it is (its https form), or a name (`name`, or
     /// `owner/name` when two used repos share it) of a repo some stew's lock has.
     fn resolve(&self, config: &Config, arg: &str, warnings: &mut Vec<String>) -> Result<String> {
@@ -494,7 +579,7 @@ impl Hub {
         match found.as_slice() {
             [one] => Ok(one.to_string()),
             [] => Err(fail!(
-                "no stew has used a repo named {arg}: give its URL (`stew repos` lists the used ones)"
+                "no stew has used a repo named {arg}: give its URL (`stew repo ls` lists the used ones)"
             )),
             many => Err(fail!(
                 "{arg} names several repos ({}): give owner/name",
@@ -733,7 +818,7 @@ impl Hub {
 /// The clones `up` makes from a lock: each locked branch that is still on its remote (the
 /// branch's head, not the locked commit), else (with a warning) the remote's default; a
 /// detached one at its commit. One without a remote is left out, with a warning.
-fn clones_from(lock: &[LockEntry], warnings: &mut Vec<String>) -> Result<Vec<Checkout>> {
+fn clones_from(id: &str, lock: &[LockEntry], warnings: &mut Vec<String>) -> Result<Vec<Checkout>> {
     let with: Vec<&LockEntry> = lock
         .iter()
         .filter(|e| {
@@ -748,7 +833,16 @@ fn clones_from(lock: &[LockEntry], warnings: &mut Vec<String>) -> Result<Vec<Che
         .iter()
         .map(|e| e.remote.as_deref().unwrap_or_default())
         .collect();
-    let all = ls_remotes(&remotes)?;
+    let mut all = Vec::new();
+    for (e, refs) in with.iter().zip(ls_remotes(&remotes)) {
+        all.push(refs.map_err(|err| {
+            fail!(
+                "{}: {err} (to place it without that repo: `stew repo drop {id} {}`)",
+                e.name,
+                e.name
+            )
+        })?);
+    }
     let mut out = Vec::new();
     for (e, refs) in with.iter().zip(&all) {
         let remote = e.remote.clone().unwrap_or_default();
@@ -844,7 +938,7 @@ fn verify(
     when: &str,
     warnings: &mut Vec<String>,
 ) -> Result<()> {
-    let check = match inspect::check(driver, id) {
+    let check = match inspect::check(driver, id, None) {
         Ok(c) => c,
         Err(e) if force => {
             warnings.push(format!("not verified (--force): {e}"));

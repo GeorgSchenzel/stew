@@ -2,7 +2,7 @@
 //! `FETCH_TTL`), with its placement from the hub's state, each placed one's word from its
 //! site (one call per site), its agents (one call to hc), and whether it is blocked (a
 //! `needs` that is not done). Done stews are listed for two weeks after their last commit,
-//! and while they are placed. `repos`: the repos stews have used, from their locks.
+//! and while they are placed. `repo ls`: the repos stews have used, from their locks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};

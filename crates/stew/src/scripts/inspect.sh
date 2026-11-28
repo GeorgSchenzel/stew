@@ -1,6 +1,7 @@
 # stew's pushed check of a stew root (the cwd), run where the stew lives through the
 # driver's exec:
-#   sh -c "$script" stew <local-remotes>
+#   sh -c "$script" stew <local-remotes> [<dir>]
+# With a dir (a clone in the root), only that one is checked (`stew repo drop`).
 # local-remotes: `outside` (a remote that is a local path outside the root survives a
 # `down`: the host driver) or `none` (no local path survives: a box).
 #
@@ -375,7 +376,15 @@ EOF
 	done
 )
 
-for d in * .[!.]* ..?*; do
+one=${2:-}
+if [ -n "$one" ]; then
+	[ "$one" != notes ] && [ -d "$one" ] && [ -e "$one/.git" ] ||
+		printf 'F %s: not a clone in this stew\n' "$one"
+	set -- "$one"
+else
+	set -- * .[!.]* ..?*
+fi
+for d in "$@"; do
 	[ -e "$d" ] || [ -L "$d" ] || continue # an unmatched glob
 	[ -L "$d" ] && continue                # a symlink: removing it loses nothing of its own
 	[ "$d" = notes ] && continue
@@ -390,7 +399,9 @@ for d in * .[!.]* ..?*; do
 	fi
 done
 
-if [ -d notes ] && [ -e notes/.git ]; then
+if [ -n "$one" ]; then
+	: # that clone only
+elif [ -d notes ] && [ -e notes/.git ]; then
 	check_repo notes notes
 else
 	printf 'F notes: missing or not a git repo\n'

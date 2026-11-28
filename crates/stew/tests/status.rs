@@ -1,4 +1,4 @@
-//! `status` and `repos` on scratch remotes: the board by state, placement, blocked, done
+//! `status` and `repo ls` on scratch remotes: the board by state, placement, blocked, done
 //! stews older than two weeks hidden, old branches without `state:` ignored, one stew in
 //! full; one `bento cell ls` per site, against a stand-in bento.
 
@@ -149,7 +149,7 @@ fn the_board() {
         "{board}"
     );
 
-    let repos = w.ok(&["repos"]).stdout;
+    let repos = w.ok(&["repo", "ls"]).stdout;
     assert_eq!(repos, format!("a  {}\n", a.display()));
 }
 

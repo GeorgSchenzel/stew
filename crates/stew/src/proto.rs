@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 pub const SKILL: &str = include_str!("../../../skills/stew/SKILL.md");
 
 /// Bumped when a request or reply changes incompatibly.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 /// The longest request line the daemon reads (a brief travels inside one).
 pub const MAX_REQUEST: u64 = 4 << 20;
@@ -30,7 +30,7 @@ pub struct Request {
     /// The client's protocol version: the hub answers only its own.
     pub version: u32,
     /// The stew the client runs in (from its `notes/` branch), if any: `from` for `new`,
-    /// the stew `add` means without one named.
+    /// the stew `repo add`/`drop` mean without one named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stew: Option<String>,
     /// The client shows what the daemon is doing: `Reply::Progress` lines before the answer.
@@ -90,10 +90,19 @@ pub enum Call {
         force: bool,
     },
     /// Clones a repo into a placed stew (`id` none: the caller's own).
-    Add {
+    RepoAdd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         repo: String,
+    },
+    /// Takes a repo (its clone's name in the lock) out of a stew (`id` none: the caller's
+    /// own); `force` drops a placed clone's unpushed work.
+    RepoDrop {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        repo: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        force: bool,
     },
     /// Starts an agent in a placed stew on `task`.
     Agent {
@@ -110,7 +119,7 @@ pub enum Call {
         id: Option<String>,
     },
     /// The repos stews have used, from their locks.
-    Repos,
+    RepoLs,
     /// Where a command runs for `exec` and `enter` (the client runs it itself).
     Where {
         id: String,
@@ -154,7 +163,7 @@ pub enum Reply {
         stews: Vec<Stew>,
         warnings: Vec<String>,
     },
-    /// `repos`.
+    /// `repo ls`.
     Repos {
         repos: Vec<Repo>,
         warnings: Vec<String>,
