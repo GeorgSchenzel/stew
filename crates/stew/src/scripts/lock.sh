@@ -78,8 +78,9 @@ if [ "${1:-}" = commit ]; then
 	g fetch -q origin "refs/heads/stew/$id" || fail "cannot fetch stew/$id: nothing changed"
 	if ! g merge-base --is-ancestor FETCH_HEAD HEAD; then
 		# stew.lock is stew's own: what the hook left of it gives way to the remote's
+		# (one the branch never had would stand in the fast-forward's way: removed)
 		g reset -q -- stew.lock 2>/dev/null
-		g checkout -q -- stew.lock 2>/dev/null
+		g checkout -q -- stew.lock 2>/dev/null || rm -f stew.lock
 		g merge -q --ff-only FETCH_HEAD ||
 			fail "notes/ has commits its remote lacks, and its remote moved on: nothing changed"
 	fi
