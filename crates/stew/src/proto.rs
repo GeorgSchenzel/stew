@@ -13,9 +13,6 @@ use std::path::Path;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-/// The `stew` skill (what exists, for agents in a stew); ships with stew.
-pub const SKILL: &str = include_str!("../../../skills/stew/SKILL.md");
-
 /// Bumped when a request or reply changes incompatibly.
 pub const VERSION: u32 = 9;
 
@@ -139,8 +136,6 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         push: bool,
     },
-    /// Assembles the skills dir boxes see (`~/.local/share/stew/skills/`).
-    Skills,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -378,7 +373,7 @@ mod tests {
 
     #[test]
     fn partial_line_is_an_error() {
-        let r: io::Result<Option<Request>> = recv(&mut &b"{\"call\":\"skills\"}"[..]);
+        let r: io::Result<Option<Request>> = recv(&mut &b"{\"call\":\"status\"}"[..]);
         assert!(r.is_err());
         let r: io::Result<Option<Request>> = recv(&mut &b""[..]);
         assert!(r.unwrap().is_none());

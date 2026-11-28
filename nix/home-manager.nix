@@ -1,16 +1,16 @@
 # services.stew on home-manager: stew (the daemon and the CLI), hc, and the hub's units
 # (./units.nix): the daemon on its two sockets, the always-on hc core, and the hourly timer
-# (sessions export to the transcripts repo, the skills dir). The
+# (sessions export to the transcripts repo). The
 # packages default to this flake's and nixpkgs'; the units use their store paths, never a
 # profile, so what host stews' agents may run is `agentPackages` (and `extraPackages`).
-# `hostSkills.enable` (off by default) links the stew skill and hc's stub, from the package,
-# into the host's claude and opencode skills dirs. `herdr.enable` (off by default) links the
+# `hostSkills.enable` (off by default, on with `bento.enable`) links the stew skill and hc's
+# stub, from the package, into the host's claude and opencode skills dirs. `herdr.enable` (off by default) links the
 # herdr-app `stews` panel and the `stews` layout that shows it (../herdr) into herdr-app's
 # config dir, file by file (the dirs stay herdr-app's).
 # With bento's module (`programs.bento`) imported, `bento.enable` (off by default) adds
 # stew's parts to bento's global config: the `stew` channel to the hub's box socket, stew and
-# hc as box tools (pinned to this flake's rev), the skills dir in both agents' skills dirs,
-# and `STEW_HUB`. Each stew's cell gets its own `HC_SESSION` from stew; the hub's core is
+# hc as box tools (pinned to this flake's rev), a copy of the host's skills dir
+# (`bento.skillsFrom`) in both agents' skills dirs at each boot, and `STEW_HUB`. Each stew's cell gets its own `HC_SESSION` from stew; the hub's core is
 # hc's default session.
 self: systems:
 {
@@ -89,7 +89,8 @@ in
     hostSkills.enable = lib.mkEnableOption ''
       the stew skill and hc's stub for the host's own agents: linked into
       `~/.claude/skills/` and `~/.config/opencode/skills/` from the stew package
-      (`share/stew/skills`), store paths only. Independent of `enable`'';
+      (`share/stew/skills`), store paths only. Independent of `enable`; on by default with
+      `bento.enable`, so boxes get the stew skill with the host's skills (`bento.skillsFrom`)'';
     herdr.enable = lib.mkEnableOption ''
       herdr-app's `stews` panel (`mods/stews`, every stew with its agents)
       and the `stews` layout (Herdr's main layout with the panel in place of spaces and
@@ -107,7 +108,7 @@ in
     bento = {
       enable = lib.mkEnableOption ''
         stew's parts of bento's global config (`programs.bento.settings`): the `stew` channel,
-        stew and hc as tools, the skills dir, `STEW_HUB` (every cell of a box gets them). Off by default: bento must be able to fetch and build `flake` (a tool it can't
+        stew and hc as tools, the host's skills (`skillsFrom`), `STEW_HUB` (every cell of a box gets them). Off by default: bento must be able to fetch and build `flake` (a tool it can't
         build fails the box's boot)'';
       flake = lib.mkOption {
         type = lib.types.str;
@@ -126,6 +127,18 @@ in
           `%S/stew/box.sock`, which takes only what a box may ask (bento expands `~`; set
           this when `XDG_STATE_HOME` is not `~/.local/state`). Not the host's
           `stew.sock`: every process in every cell reaches the channel.
+        '';
+      };
+      skillsFrom = lib.mkOption {
+        type = lib.types.str;
+        default = "~/.claude/skills";
+        description = ''
+          The host dir whose skills every box gets a copy of at boot, into both
+          `~/.claude/skills` and `~/.config/opencode/skills`: what the host's agent has, the
+          boxed agent has. bento expands `~` and follows links inside the dir (home-manager's
+          links into the store arrive as files). A missing dir fails a box's boot (bento's
+          rule for `copy`); `hostSkills.enable`, on by default with `bento.enable`, puts the
+          stew skill in the default dir.
         '';
       };
     };
@@ -193,30 +206,28 @@ in
     # only with bento's module imported (its options exist)
     ++ lib.optional (options ? programs.bento.settings) (
       lib.mkIf cfg.bento.enable {
-        programs.bento.settings =
-          let
-            skills = "~/.local/share/stew/skills";
-          in
-          {
-            channels.stew.socket = cfg.bento.hubSocket;
-            tools = {
-              stew = "${cfg.bento.flake}#stew";
-              hc = "${cfg.bento.flake}#herdr-core";
-            };
-            # one dir (the hub assembles it, `stew skills`), copied into both agents' dirs at
-            # each boot: no host mount (a box sees a change at its next start)
-            copy = [
-              {
-                guest = "~/.claude/skills";
-                host = skills;
-              }
-              {
-                guest = "~/.config/opencode/skills";
-                host = skills;
-              }
-            ];
-            env.STEW_HUB = "unix:/run/bento/stew.sock";
+        # the stew skill among the host's skills, which boxes get
+        services.stew.hostSkills.enable = lib.mkDefault true;
+        programs.bento.settings = {
+          channels.stew.socket = cfg.bento.hubSocket;
+          tools = {
+            stew = "${cfg.bento.flake}#stew";
+            hc = "${cfg.bento.flake}#herdr-core";
           };
+          # the host's skills dir, copied into both agents' dirs at each boot: no host mount
+          # (a box sees a change at its next start)
+          copy = [
+            {
+              guest = "~/.claude/skills";
+              host = cfg.bento.skillsFrom;
+            }
+            {
+              guest = "~/.config/opencode/skills";
+              host = cfg.bento.skillsFrom;
+            }
+          ];
+          env.STEW_HUB = "unix:/run/bento/stew.sock";
+        };
       }
     )
   );

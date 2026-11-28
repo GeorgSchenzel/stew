@@ -13,7 +13,7 @@ pub struct Paths {
     pub config: PathBuf,
     /// `~/.local/state/stew`: the daemon's sockets.
     pub state: PathBuf,
-    /// `~/.local/share/stew`: the notes mirror, the transcripts, the skills dir.
+    /// `~/.local/share/stew`: the notes mirror, the transcripts.
     pub data: PathBuf,
 }
 
@@ -55,16 +55,6 @@ impl Paths {
     /// The hub's checkout of the transcripts repo (never cloned into a stew).
     pub fn transcripts(&self) -> PathBuf {
         self.data.join("transcripts")
-    }
-
-    /// The skills dir boxes see (bento's global config copies it in at each boot).
-    pub fn skills(&self) -> PathBuf {
-        self.data.join("skills")
-    }
-
-    /// The hub's checkout of the skills repo.
-    pub fn skills_repo(&self) -> PathBuf {
-        self.data.join("skills-repo")
     }
 
     /// `~/x` → `$HOME/x`; anything else as given.

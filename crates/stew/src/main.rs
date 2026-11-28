@@ -102,10 +102,6 @@ enum Cmd {
         #[arg(long)]
         push: bool,
     },
-    /// Assemble the skills dir boxes see (~/.local/share/stew/skills)
-    Skills,
-    /// Print the stew skill
-    Skill,
     /// The hub's daemon (systemd starts it, on its two sockets; in tests, in the foreground)
     Daemon {
         /// Listen here instead of ~/.local/state/stew/stew.sock (or systemd's sockets)
@@ -167,10 +163,6 @@ fn run(cli: Cli) -> Result<u8> {
             let socket = socket.unwrap_or_else(|| paths.socket());
             let hub = Arc::new(Hub::open(paths, socket));
             daemon::serve(hub, listeners)?;
-            Ok(0)
-        }
-        Cmd::Skill => {
-            print!("{}", stew::proto::SKILL);
             Ok(0)
         }
         Cmd::New {
@@ -322,7 +314,6 @@ fn run(cli: Cli) -> Result<u8> {
             }
             r => unexpected(r),
         },
-        Cmd::Skills => done(call(&paths, Call::Skills)?),
     }
 }
 

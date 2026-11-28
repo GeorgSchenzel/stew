@@ -1,7 +1,6 @@
 # The hub's user units, as home-manager's `systemd.user` attrsets: the daemon on its two
 # sockets (`stew.socket`, `stew-box.socket`, `stew.service`), the hub's always-on hc core
-# (`stew-hc.service`), and the hourly timer (`stew-hourly.timer`: sessions export, the
-# skills dir).
+# (`stew-hc.service`), and the hourly timer (`stew-hourly.timer`: sessions export).
 # Everything comes from store paths (never a profile): ExecStart names the packages, and
 # PATH is built from them. Every unit's PATH reaches `stew` (hc's vias run `stew exec` by
 # name), hc, git, ssh, sh and the coreutils, find, grep and sed the scripts use, plus
@@ -112,27 +111,22 @@ in
   };
 
   # hourly: every site's sessions into the transcripts repo (committed and pushed daily;
-  # `down` exports and pushes itself), then the skills dir boxes see (stew's own skills and
-  # those of the `skills:` repo). Both are daemon calls; a failed export doesn't skip the
-  # skills (`-`).
+  # `down` exports and pushes itself), a daemon call
   services.stew-hourly = {
     Unit = {
-      Description = "stew hourly: export sessions to the transcripts repo, assemble the skills dir";
+      Description = "stew hourly: export sessions to the transcripts repo";
       Wants = [ "stew.socket" ];
       After = [ "stew.socket" ];
     };
     Service = {
       Type = "oneshot";
-      ExecStart = [
-        "-${lib.getExe stew} export"
-        "${lib.getExe stew} skills"
-      ];
+      ExecStart = "${lib.getExe stew} export";
       Environment = env;
     };
   };
 
   timers.stew-hourly = {
-    Unit.Description = "stew hourly: sessions export and skills";
+    Unit.Description = "stew hourly: sessions export";
     Timer = {
       OnCalendar = "hourly";
       Persistent = true;

@@ -128,13 +128,11 @@
               '') (lib.attrValues files)}
               touch $out
             '';
-          # the linked files exist, and the stew skill is the one the binary carries
+          # the linked files exist
           host-skills = pkgs.runCommand "stew-host-skills" { } ''
             ${lib.concatMapStrings (f: ''
               test -f ${f.source}
             '') (lib.attrValues links)}
-            s=${self.packages.${system}.stew}
-            $s/bin/stew skill | cmp - $s/share/stew/skills/stew/SKILL.md
             touch $out
           '';
         }

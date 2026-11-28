@@ -487,7 +487,6 @@ fn the_box_socket_refuses() {
     refused(&["up", &id, "--site", "t2"], not_from_a_box);
     refused(&["repo", "drop", "--force", "a"], not_from_a_box);
     refused(&["export"], not_from_a_box);
-    refused(&["skills"], not_from_a_box);
     refused(&["exec", &id, "--", "true"], not_from_a_box);
     refused(&["enter", &id], not_from_a_box);
     refused(&["attach", &format!("{id}/claude-1")], not_from_a_box);

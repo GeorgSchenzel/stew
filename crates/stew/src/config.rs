@@ -15,8 +15,6 @@ pub struct Config {
     pub artifacts: Option<String>,
     /// The transcripts repo.
     pub transcripts: Option<String>,
-    /// Georg's skills repo: its top-level dirs with a `SKILL.md` go into boxes' skills.
-    pub skills: Option<String>,
     /// The site stews are placed on when none is named.
     pub site: Option<String>,
     /// The agent `--start` and `agent` use when none is given (default `claude`).
@@ -130,7 +128,7 @@ mod tests {
     #[test]
     fn parses() {
         let c: Config = serde_yaml::from_str(
-            "artifacts: git@gitlab.com:a/notes.git\nsite: desktop\nextra: 1\n",
+            "artifacts: git@gitlab.com:a/notes.git\nsite: desktop\nextra: 1\nskills: x\n",
         )
         .unwrap();
         assert_eq!(c.artifacts.as_deref(), Some("git@gitlab.com:a/notes.git"));

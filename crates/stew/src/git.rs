@@ -1,8 +1,8 @@
 //! Git on the hub, hook-free: no hooks, no fsmonitor, never a prompt (a credential problem
 //! fails instead of hanging the daemon), never longer than `TIMEOUT` (a remote that hangs
 //! fails instead of holding status, `new` and `up`), or `TRANSFER` for what moves a repo's
-//! history (fetches, clones, pushes of the mirror's and the transcripts' and the skills'). The hub's own repos only (the notes
-//! mirror, the transcripts, the skills) and `ls-remote`; git in clones runs in the box.
+//! history (fetches, clones, pushes of the mirror's and the transcripts'). The hub's own repos
+//! only (the notes mirror, the transcripts) and `ls-remote`; git in clones runs in the box.
 
 use std::ffi::OsStr;
 use std::path::Path;

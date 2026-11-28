@@ -29,7 +29,7 @@ rustPlatform.buildRustPackage {
   # the hub runs git itself (mirror, ls-remote); --suffix lets a git on PATH win
   postInstall = ''
     mkdir -p $out/share/stew
-    # the skills `stew skills` assembles (stew's and hc's stub), for `hostSkills`
+    # the skills (stew's and hc's stub), for `hostSkills`
     cp -r ${../skills} $out/share/stew/skills
     wrapProgram $out/bin/stew \
       --suffix PATH : ${lib.makeBinPath [ gitMinimal ]}

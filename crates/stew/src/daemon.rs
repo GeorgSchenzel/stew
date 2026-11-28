@@ -57,7 +57,6 @@ pub fn box_may(call: &Call) -> std::result::Result<Need, &'static str> {
         Call::RepoAdd { .. } | Call::RepoDrop { .. } => Ok(Need::NoHostSite),
         Call::Down { .. } => Err("`stew down`"),
         Call::Export { .. } => Err("`stew export`"),
-        Call::Skills => Err("`stew skills`"),
         Call::Where { .. } => Err("`stew exec` and `stew enter`"),
         Call::Attach { .. } => Err("`stew attach`"),
     }
@@ -243,27 +242,6 @@ impl Hub {
                 tty,
             } => self.launch(config, &id, &argv, no_start, tty),
             Call::Export { push } => self.export(config, push),
-            Call::Skills => {
-                // one assembly at a time (they share the temporary names)
-                let _lock = self.mirror_lock();
-                let mut warnings = Vec::new();
-                let repo = match config.skills.as_deref() {
-                    Some(remote) => {
-                        let checkout = self.paths.skills_repo();
-                        let remote = crate::url::normalize(remote)?;
-                        if let Err(e) = crate::skills::update_repo(&checkout, &remote) {
-                            warnings.push(format!("{e} (using the last fetched state)"));
-                        }
-                        checkout.join(".git").is_dir().then_some(checkout)
-                    }
-                    None => None,
-                };
-                warnings.extend(crate::skills::assemble(
-                    &self.paths.skills(),
-                    repo.as_deref(),
-                )?);
-                Ok(Reply::Done { warnings })
-            }
         }
     }
 
@@ -547,7 +525,6 @@ mod tests {
                 Err("`stew down`"),
             ),
             (Call::Export { push: true }, Err("`stew export`")),
-            (Call::Skills, Err("`stew skills`")),
             (
                 Call::Where {
                     id: id(),
@@ -571,10 +548,10 @@ mod tests {
 
     #[test]
     fn other_versions_are_refused() {
-        let ok = format!("{{\"version\":{VERSION},\"call\":\"skills\"}}\n");
-        assert_eq!(parse_request(&ok).unwrap().call, Call::Skills);
+        let ok = format!("{{\"version\":{VERSION},\"call\":\"repo_ls\"}}\n");
+        assert_eq!(parse_request(&ok).unwrap().call, Call::RepoLs);
         for line in [
-            "{\"call\":\"skills\"}".to_string(),
+            "{\"call\":\"repo_ls\"}".to_string(),
             "{\"version\":6,\"call\":\"ls\"}".into(),
             format!("{{\"version\":{},\"call\":\"what\"}}", VERSION + 1),
         ] {
