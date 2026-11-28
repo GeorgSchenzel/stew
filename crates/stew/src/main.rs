@@ -7,6 +7,7 @@ use stew::daemon::{self, Hub};
 use stew::error::{Error, Result};
 use stew::paths::Paths;
 use stew::proto::{Call, Reply, Request};
+use stew::show::{self, printable};
 
 /// Stews: pieces of work as notes branches, placed in a box or on the host. The same CLI
 /// on the host and in a stew (where it talks to `STEW_HUB` and knows its stew from its
@@ -74,6 +75,14 @@ enum Cmd {
         model: Option<String>,
         task: String,
     },
+    /// The board: every stew by state, with its placement; with an id, that stew in full
+    Status {
+        id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The repos stews have used (from their locks): names `new` and `add` take
+    Repos,
     /// An agent's live terminal (`<id>/<name>`, or a name only one stew has); ctrl+\ leaves it
     Attach { agent: String },
     /// A shell in a placed stew
@@ -207,6 +216,36 @@ fn run(cli: Cli) -> Result<u8> {
             }
             r => unexpected(r),
         },
+        Cmd::Status { id, json } => {
+            let one = id.is_some();
+            let Reply::Status { stews, warnings } = call(&paths, Call::Status { id })? else {
+                return Err(Error::Fail("unexpected reply from the daemon".into()));
+            };
+            warn(&warnings);
+            if json {
+                let v = match &stews[..] {
+                    [s] if one => serde_json::json!(s),
+                    _ => serde_json::json!({ "stews": stews }),
+                };
+                println!("{}", serde_json::to_string_pretty(&v).expect("serializes"));
+            } else if one {
+                stews.iter().for_each(|s| print!("{}", show::full(s)));
+            } else {
+                print!("{}", show::board(&stews));
+            }
+            Ok(0)
+        }
+        Cmd::Repos => {
+            let Reply::Repos { repos, warnings } = call(&paths, Call::Repos)? else {
+                return Err(Error::Fail("unexpected reply from the daemon".into()));
+            };
+            warn(&warnings);
+            let width = repos.iter().map(|r| r.name.len()).max().unwrap_or(0);
+            for r in repos {
+                println!("{:<width$}  {}", r.name, r.remote);
+            }
+            Ok(0)
+        }
         Cmd::Attach { agent } => launch(&paths, Call::Attach { agent }),
         Cmd::Enter { id } => launch(
             &paths,
@@ -243,14 +282,6 @@ fn run(cli: Cli) -> Result<u8> {
         },
         Cmd::Skills => done(call(&paths, Call::Skills)?),
     }
-}
-
-/// `text` without control characters (C0, C1, DEL) except newlines: what stews write must
-/// not reach the terminal as escape sequences.
-fn printable(text: &str) -> String {
-    text.chars()
-        .filter(|&c| c == '\n' || !c.is_control())
-        .collect()
 }
 
 fn warn(warnings: &[String]) {

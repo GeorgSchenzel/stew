@@ -104,6 +104,13 @@ pub enum Call {
         model: Option<String>,
         task: String,
     },
+    /// The board: every stew by state with its placement (`id`: that one in full).
+    Status {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// The repos stews have used, from their locks.
+    Repos,
     /// Where a command runs for `exec` and `enter` (the client runs it itself).
     Where {
         id: String,
@@ -142,6 +149,16 @@ pub enum Reply {
         address: String,
         warnings: Vec<String>,
     },
+    /// `status`.
+    Status {
+        stews: Vec<Stew>,
+        warnings: Vec<String>,
+    },
+    /// `repos`.
+    Repos {
+        repos: Vec<Repo>,
+        warnings: Vec<String>,
+    },
     /// `export`: a line per site (sessions, files written, or why it was skipped).
     Exported {
         lines: Vec<String>,
@@ -169,8 +186,57 @@ pub enum Reply {
     },
 }
 
-/// A clone as `stew.lock` records it.
+/// A stew as status shows it: its `stew.yaml`, its lock, the last line of its log, and
+/// where it is placed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Stew {
+    pub id: String,
+    /// `backlog`, `active`, `done`, or what its `stew.yaml` says (`unknown`: placed, but
+    /// its branch is not on the hub's mirror).
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub needs: Vec<String>,
+    /// The stews it needs that are not done.
+    #[serde(default)]
+    pub blocked: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The site it is placed on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    /// Placed: the site's word for it (`up`, `not running`, `missing`, `unreachable`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<String>,
+    #[serde(default)]
+    pub repos: Vec<LockEntry>,
+    /// The last line of its `LOG.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<String>,
+    /// Unix time of the last commit on its branch.
+    pub updated: i64,
+    #[serde(default)]
+    pub agents: Vec<AgentInfo>,
+    /// One stew in full: its `LOG.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+    /// One stew in full: its URLs, while its box runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<Port>,
+}
+
+/// A repo some stew has used: its name (`owner/name` when two share the name) and remote.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Repo {
+    pub name: String,
+    pub remote: String,
+}
+
+/// A clone as `stew.lock` records it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LockEntry {
     /// Its dir in the stew.
     pub name: String,
