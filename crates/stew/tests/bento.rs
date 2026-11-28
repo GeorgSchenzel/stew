@@ -114,6 +114,19 @@ fn a_box_site() {
     assert!(c.ends_with(&format!("cell rm dev {id} --force\n")), "{c}");
     assert!(w.placed().get(&id).is_none());
 
+    // a cell made but never recorded: `up` takes it
+    w.ok(&["up", &id, "--site", "b"]);
+    w.env
+        .write(".local/state/stew/state.json", "{\"stews\": {}}");
+    w.start();
+    fs::remove_dir_all(cell.join("a")).unwrap();
+    calls();
+    let r = w.ok(&["up", &id, "--site", "b"]);
+    assert!(r.stderr.contains("taking it as it is"), "{}", r.stderr);
+    assert!(cell.join("a/README").is_file());
+    assert_eq!(w.placed()[&id]["site"], "b");
+    assert!(!calls().contains("cell rm"));
+
     // the hourly export never boots a box
     w.ok(&["export"]);
     assert!(calls().contains("exec dev --no-start -w /workspace -- sh -c "));

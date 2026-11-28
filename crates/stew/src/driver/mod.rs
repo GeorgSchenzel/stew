@@ -109,8 +109,9 @@ impl Output {
 }
 
 pub trait Driver: Send + Sync {
-    /// Makes the stew's place (bento: a cell, booting the box); returns its root.
-    fn create(&self, id: &str) -> Result<String>;
+    /// Makes the stew's place (bento: a cell, booting the box): true, or false when it is
+    /// there already.
+    fn create(&self, id: &str) -> Result<bool>;
     /// Starts it (bento: boots the box) and makes sure it is there. Warnings.
     fn start(&self, id: &str) -> Result<Vec<String>>;
     /// Stops everything that runs in it; the place stays and can be used again at once

@@ -47,11 +47,17 @@ impl Host {
 }
 
 impl Driver for Host {
-    fn create(&self, id: &str) -> Result<String> {
+    fn create(&self, id: &str) -> Result<bool> {
         let root = self.root_dir(id)?;
         fs::create_dir_all(&self.dir).map_err(|e| fail!("{}: {e}", self.dir.display()))?;
-        fs::create_dir(&root).map_err(|e| fail!("cannot create {}: {e}", root.display()))?;
-        Ok(root.to_string_lossy().into_owned())
+        match fs::create_dir(&root) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.existing_root(id)?;
+                Ok(false)
+            }
+            Err(e) => Err(fail!("cannot create {}: {e}", root.display())),
+        }
     }
 
     fn start(&self, id: &str) -> Result<Vec<String>> {
@@ -237,10 +243,10 @@ mod tests {
                 .status,
             Status::NoBox
         );
-        let root = h.create(id).unwrap();
+        assert!(h.create(id).unwrap());
+        let root = h.root(id).unwrap();
         assert!(root.ends_with("stews/brisk-otter"));
-        assert_eq!(h.root(id).unwrap(), root);
-        assert!(h.create(id).is_err(), "create never reuses a dir");
+        assert!(!h.create(id).unwrap(), "there already");
         assert_eq!(h.stews().unwrap()[id], "up");
 
         let sh = |s: &str| vec!["sh".to_string(), "-c".into(), s.into()];

@@ -137,8 +137,8 @@ pub fn classify(code: i32, no_start: bool, up: impl Fn() -> bool) -> Status {
 }
 
 impl Driver for Bento {
-    fn create(&self, id: &str) -> Result<String> {
-        let root = self.root(id)?;
+    fn create(&self, id: &str) -> Result<bool> {
+        id::check(id)?;
         let mut args = vec![
             "cell".to_string(),
             "create".into(),
@@ -152,11 +152,8 @@ impl Driver for Bento {
         args.push("--json".into());
         let (code, _, err) = self.bento(&args, None)?;
         match code {
-            0 => Ok(root),
-            EXISTS => Err(fail!(
-                "a cell named {id} already exists in box {}",
-                self.box_name
-            )),
+            0 => Ok(true),
+            EXISTS => Ok(false),
             NO_SUCH => Err(self.no_box()),
             _ => Err(fail!(
                 "bento cell create {} {id}: {} (exit {code})",
@@ -558,7 +555,7 @@ exit "$(cat "$d/$k.code" 2>/dev/null || echo 0)"
         let b = f.bento();
 
         // create: a cell of the site's box with its own hc session
-        assert_eq!(b.create(ID).unwrap(), format!("/workspace/{ID}"));
+        assert!(b.create(ID).unwrap());
         assert_eq!(
             f.calls(),
             [format!(
@@ -566,8 +563,7 @@ exit "$(cat "$d/$k.code" 2>/dev/null || echo 0)"
             )]
         );
         f.answer("cell-create", 123, "", "bento: cell exists\n");
-        let e = b.create(ID).unwrap_err().to_string();
-        assert!(e.contains("already exists in box dev"), "{e}");
+        assert!(!b.create(ID).unwrap(), "there already");
         // no box: stew doesn't make one, it says how
         f.answer("cell-create", 121, "", "bento: no such box dev\n");
         let e = b.create(ID).unwrap_err().to_string();

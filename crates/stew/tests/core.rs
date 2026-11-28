@@ -563,3 +563,37 @@ fn a_lock_left_staged_is_no_finding() {
     w.ok(&["down", &id]);
     assert!(w.file(&id, "stew.lock").unwrap().contains("branch: 'y'"));
 }
+
+/// A placement that exists but was never recorded (the daemon killed while placing) is taken
+/// by `up`: recorded, what the lock names and is missing cloned, the rest left alone.
+#[test]
+fn up_takes_a_placement_never_recorded() {
+    let mut w = World::new("");
+    let a = w.env.remote("a", &["main"], "main");
+    let id = w.new_stew(&[a.to_str().unwrap()]);
+    let root = w.root(&id);
+    w.sh(
+        &root,
+        "rm -rf a && echo mine > notes/keep.txt && git -C notes config --unset core.hooksPath",
+    );
+    w.env
+        .write(".local/state/stew/state.json", "{\"stews\": {}}");
+    w.start();
+    assert_ne!(
+        w.stew(&["down", &id]).code,
+        0,
+        "not placed as far as the hub knows"
+    );
+    let r = w.ok(&["up", &id]);
+    assert!(r.stderr.contains("taking it as it is"), "{}", r.stderr);
+    assert_eq!(w.placed()[&id]["site"], "t");
+    assert!(root.join("a/README").is_file());
+    assert_eq!(
+        fs::read_to_string(root.join("notes/keep.txt")).unwrap(),
+        "mine\n"
+    );
+    assert!(
+        w.git(&root.join("notes"), &["config", "core.hooksPath"])
+            .ends_with("stew-hooks")
+    );
+}

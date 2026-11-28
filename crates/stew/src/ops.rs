@@ -290,9 +290,10 @@ impl Hub {
         })
     }
 
-    /// Makes the stew's place on the site, clones `notes/` (with the lock hook) and the
-    /// repos, records the placement and connects it to the runtime (a failure to connect is
-    /// a warning). A failure before the record takes what was made off the site again.
+    /// Makes the stew's place on the site (or takes the one there), clones `notes/` (with
+    /// the lock hook) and the repos it lacks, records the placement and connects it to the
+    /// runtime (a failure to connect is a warning). A failure before the record takes what
+    /// was made off the site again.
     fn place(
         &self,
         id: &str,
@@ -307,9 +308,15 @@ impl Hub {
             return Err(fail!("stew {id} is already placed on {on}"));
         }
         progress(&format!("{id}: placing it on {site}"));
-        // what create refuses (e.g. a cell of that name exists) was not made here: keep it
-        driver.create(id)?;
-        let made = (|| -> Result<()> {
+        // a place that is there already (made, never recorded: a daemon killed meanwhile)
+        // is taken as it is: what it lacks is cloned, nothing of it removed
+        let made = driver.create(id)?;
+        if !made {
+            progress(&format!(
+                "{id}: it is on {site} already, taking it as it is"
+            ));
+        }
+        let cloned = (|| -> Result<()> {
             let mut args = vec![notes_remote.to_string(), id.to_string(), LOCK.to_string()];
             for c in clones {
                 args.extend([
@@ -334,9 +341,9 @@ impl Hub {
             );
             Ok(())
         })();
-        if let Err(e) = made {
+        if let Err(e) = cloned {
             let mut msg = e.to_string();
-            if let Err(e2) = driver.remove(id) {
+            if made && let Err(e2) = driver.remove(id) {
                 msg.push_str(&format!("; removing what was made failed too: {e2}"));
             }
             return Err(fail!("{msg}"));
