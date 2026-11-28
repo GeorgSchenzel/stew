@@ -252,8 +252,17 @@ fn up_down_up_rebuilds_from_the_lock() {
     );
     assert_eq!(w.placed()[&id]["site"], "t");
 
-    // up again: placed already, only reconnected; elsewhere: refused
+    // up again: placed already, only reconnected and its hook set again (a stew placed by
+    // an older stew gets this one's); elsewhere: refused
+    let hook = root.join("notes/.git/stew-hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
     w.ok(&["up", &id]);
+    assert!(
+        std::fs::read_to_string(&hook)
+            .unwrap()
+            .contains("stew.lock"),
+        "the hook is set again"
+    );
     let r = w.stew(&["up", &id, "--site", "t2"]);
     assert_ne!(r.code, 0);
     assert!(r.stderr.contains("placed on t"), "{}", r.stderr);
