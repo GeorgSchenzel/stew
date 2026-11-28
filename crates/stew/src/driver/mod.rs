@@ -42,41 +42,28 @@ pub struct ExecOpts {
     pub stdin: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Status {
-    /// The command's own exit code (128+n for a signal).
-    Exited(i32),
-    /// `no_start` and the stew isn't running.
-    NotRunning,
-    /// The stew (or the box) doesn't exist on its site.
-    NoBox,
-}
-
 #[derive(Debug)]
 pub struct Output {
-    pub status: Status,
+    /// The command's own exit code (128+n for a signal).
+    pub code: i32,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
 }
 
 impl Output {
     pub fn ok(&self) -> bool {
-        self.status == Status::Exited(0)
+        self.code == 0
     }
 
     pub fn stdout(&self) -> String {
         String::from_utf8_lossy(&self.stdout).into_owned()
     }
 
-    /// A one-line reason for a failure: stderr's last lines, or the status.
+    /// A one-line reason for a failure: stderr's last lines, or the exit code.
     pub fn reason(&self) -> String {
         let err = String::from_utf8_lossy(&self.stderr);
         let err = err.trim();
-        let status = match self.status {
-            Status::Exited(c) => format!("exit {c}"),
-            Status::NotRunning => "not running".into(),
-            Status::NoBox => "no such box or cell".into(),
-        };
+        let status = format!("exit {}", self.code);
         if err.is_empty() {
             status
         } else {
@@ -107,7 +94,9 @@ pub trait Driver: Send + Sync {
     fn launch(&self, id: &str, argv: &[String], opts: &ExecOpts) -> Result<Launch>;
     /// The command line of an interactive shell in the root.
     fn enter(&self, id: &str) -> Result<Launch>;
-    /// Runs `argv` with `stdin` in the root and waits (at most `timeout`).
+    /// Runs `argv` with `stdin` in the root and waits (at most `timeout`). Its exit code is
+    /// the command's (bento's own failures, a stopped box with `no_start` among them, come
+    /// with codes of their own and are failures like any other).
     fn exec(
         &self,
         id: &str,
@@ -117,14 +106,15 @@ pub trait Driver: Send + Sync {
         timeout: Option<Duration>,
     ) -> Result<Output>;
     /// Runs `argv` in the site's base, outside every stew (bento: in the box's own
-    /// namespace), and waits.
+    /// namespace), and waits. `None`: nothing runs there (with `no_start` a stopped box, or
+    /// no box; host: no base dir).
     fn exec_site(
         &self,
         argv: &[String],
         stdin: Option<&[u8]>,
         no_start: bool,
         timeout: Option<Duration>,
-    ) -> Result<Output>;
+    ) -> Result<Option<Output>>;
     /// The dir that holds the stews' roots where they live (bento: `/workspace`).
     fn base(&self) -> String;
     /// A stew's root where it lives (`<base>/<id>`).

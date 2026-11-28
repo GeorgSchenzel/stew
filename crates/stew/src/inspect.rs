@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use crate::driver::{Driver, Status};
+use crate::driver::Driver;
 use crate::error::{Result, fail};
 
 pub const INSPECT: &str = include_str!("scripts/inspect.sh");
@@ -70,13 +70,8 @@ pub fn check(driver: &dyn Driver, id: &str, clone: Option<&str>) -> Result<Check
     let mut args = vec![local];
     args.extend(clone);
     let out = driver.exec(id, &sh(INSPECT, &args), None, false, Some(CHECK_TIMEOUT))?;
-    match out.status {
-        Status::NotRunning => return Err(fail!("stew {id} is not running")),
-        Status::NoBox => return Err(fail!("stew {id} is not on its site")),
-        Status::Exited(0) => {}
-        Status::Exited(_) => {
-            return Err(fail!("checking stew {id} failed: {}", out.reason()));
-        }
+    if !out.ok() {
+        return Err(fail!("checking stew {id} failed: {}", out.reason()));
     }
     parse(&out.stdout()).map_err(|e| fail!("checking stew {id}: {e}"))
 }

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::{Driver, ExecOpts, Launch, Output, Port, Status, hc_session, run};
+use super::{Driver, ExecOpts, Launch, Output, Port, hc_session, run};
 use crate::error::{Error, Result, fail};
 use crate::id;
 
@@ -124,18 +124,6 @@ pub fn parse_ports(json: &str) -> Result<Vec<Port>> {
     serde_json::from_str(json).map_err(|e| fail!("bento cell ports --json: {e}"))
 }
 
-/// What an exec's exit code means. bento's 121 and 122 can't be told apart from the
-/// command's own: they count unless `cell ls` shows the cell up (`up`; an error asking is
-/// not up).
-pub fn classify(code: i32, no_start: bool, up: impl Fn() -> bool) -> Status {
-    match code {
-        NO_SUCH | NOT_RUNNING if up() => Status::Exited(code),
-        NO_SUCH => Status::NoBox,
-        NOT_RUNNING if no_start => Status::NotRunning,
-        c => Status::Exited(c),
-    }
-}
-
 impl Driver for Bento {
     fn create(&self, id: &str) -> Result<bool> {
         id::check(id)?;
@@ -183,13 +171,13 @@ impl Driver for Bento {
         Ok(warnings(&err))
     }
 
-    /// Every process in the cell gets SIGHUP, then SIGKILL after 5 s, its dockerd last; a
-    /// box that is not running runs nothing of it.
+    /// Every process in the cell gets SIGHUP, then SIGKILL after 5 s, its dockerd last (on a
+    /// stopped box there is nothing to stop: bento says 0).
     fn stop(&self, id: &str) -> Result<Vec<String>> {
         id::check(id)?;
         let (code, _, err) = self.bento(&["cell", "stop", &self.box_name, id], None)?;
         match code {
-            0 | NOT_RUNNING => Ok(warnings(&err)),
+            0 => Ok(warnings(&err)),
             _ => Err(fail!(
                 "bento cell stop {} {id}: {} (exit {code})",
                 self.box_name,
@@ -279,26 +267,22 @@ impl Driver for Bento {
         };
         let launch = self.launch(id, argv, &opts)?;
         let (code, stdout, stderr) = run(&launch, stdin, timeout)?;
-        let up = || {
-            self.stews()
-                .is_ok_and(|c| c.get(id).is_some_and(|s| s == "up"))
-        };
         Ok(Output {
-            status: classify(code, no_start, up),
+            code,
             stdout,
             stderr,
         })
     }
 
-    /// In the box's own namespace, in `/workspace`. Its 121 and 122 are taken as bento's
-    /// (nothing stew runs there exits with them).
+    /// In the box's own namespace, in `/workspace`. Its 121 (no box) and, with `no_start`,
+    /// 122 (not running) are taken as bento's: nothing stew runs there exits with them.
     fn exec_site(
         &self,
         argv: &[String],
         stdin: Option<&[u8]>,
         no_start: bool,
         timeout: Option<Duration>,
-    ) -> Result<Output> {
+    ) -> Result<Option<Output>> {
         let mut args = vec!["exec".to_string(), self.box_name.clone()];
         if no_start {
             args.push("--no-start".into());
@@ -314,11 +298,14 @@ impl Driver for Bento {
             env: vec![],
         };
         let (code, stdout, stderr) = run(&launch, stdin, timeout)?;
-        Ok(Output {
-            status: classify(code, no_start, || false),
+        if code == NO_SUCH || (code == NOT_RUNNING && no_start) {
+            return Ok(None);
+        }
+        Ok(Some(Output {
+            code,
             stdout,
             stderr,
-        })
+        }))
     }
 
     fn base(&self) -> String {
@@ -428,18 +415,6 @@ mod tests {
             ]
         );
         assert!(parse_ports("{}").is_err());
-    }
-
-    #[test]
-    fn exit_codes_confirmed_by_ls() {
-        assert_eq!(classify(0, false, || true), Status::Exited(0));
-        // a stopped box lists no cells: its 122 is bento's
-        assert_eq!(classify(122, true, || false), Status::NotRunning);
-        // the command itself exited 122 in a cell that is up
-        assert_eq!(classify(122, true, || true), Status::Exited(122));
-        assert_eq!(classify(121, false, || false), Status::NoBox);
-        assert_eq!(classify(121, false, || true), Status::Exited(121));
-        assert_eq!(classify(122, false, || false), Status::Exited(122));
     }
 
     #[test]
@@ -574,7 +549,7 @@ exit "$(cat "$d/$k.code" 2>/dev/null || echo 0)"
         f.answer("cell-rm", 125, "", "bento: busy\n");
         assert!(b.remove(ID).is_err());
 
-        // exec: in the cell; 121/122 count unless ls shows it up
+        // exec: in the cell; its exit code as it is, never a second call
         f.calls();
         f.answer("exec", 0, "out", "");
         let out = b
@@ -585,45 +560,43 @@ exit "$(cat "$d/$k.code" 2>/dev/null || echo 0)"
             f.calls(),
             [format!("exec dev --cell {ID} --no-start -i -- true")]
         );
-        f.answer("exec", 122, "", "bento: dev is not running\n");
-        f.answer("cell-ls", 0, "[]", "");
-        let status = |no_start| {
+        let code = |no_start| {
             b.exec(ID, &["true".into()], None, no_start, None)
                 .unwrap()
-                .status
+                .code
         };
-        assert_eq!(status(true), Status::NotRunning);
+        f.answer("exec", 122, "", "bento: dev is not running\n");
+        assert_eq!(code(true), 122);
         assert_eq!(
             f.calls(),
-            [
-                format!("exec dev --cell {ID} --no-start -- true"),
-                "cell ls dev --json".into()
-            ]
+            [format!("exec dev --cell {ID} --no-start -- true")]
         );
-        f.answer("cell-ls", 0, &ls_with("up"), "");
-        assert_eq!(status(true), Status::Exited(122));
-        f.answer("exec", 121, "", "bento: no such cell\n");
-        f.answer("cell-ls", 0, "[]", "");
-        assert_eq!(status(false), Status::NoBox);
         f.answer("exec", 3, "", "");
-        assert_eq!(status(false), Status::Exited(3));
+        assert_eq!(code(false), 3);
 
-        // the site's own exec: in the box, outside every cell
+        // the site's own exec: in the box, outside every cell; a stopped box (with
+        // --no-start) or none runs nothing
         f.calls();
         f.answer("exec", 0, "", "");
-        assert!(
-            b.exec_site(&["true".into()], None, true, None)
+        let site = |no_start| {
+            b.exec_site(&["true".into()], None, no_start, None)
                 .unwrap()
-                .ok()
-        );
+                .map(|o| o.code)
+        };
+        assert_eq!(site(true), Some(0));
         assert_eq!(f.calls(), ["exec dev --no-start -w /workspace -- true"]);
         f.answer("exec", 122, "", "bento: dev is not running\n");
-        assert_eq!(
-            b.exec_site(&["true".into()], None, true, None)
-                .unwrap()
-                .status,
-            Status::NotRunning
-        );
+        assert_eq!(site(true), None);
+        assert_eq!(site(false), Some(122));
+        f.answer("exec", 121, "", "bento: no such box dev\n");
+        assert_eq!(site(false), None);
+
+        // a stopped box's cell stops as a running one's: 0; anything else fails
+        f.calls();
+        b.stop(ID).unwrap();
+        assert_eq!(f.calls(), [format!("cell stop dev {ID}")]);
+        f.answer("cell-stop", 122, "", "bento: dev is not running\n");
+        assert!(b.stop(ID).is_err());
 
         // ports: the cell's URLs
         f.calls();

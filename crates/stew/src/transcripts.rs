@@ -21,7 +21,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::driver::{Driver, Output, Status};
+use crate::driver::{Driver, Output};
 use crate::error::{Result, fail};
 use crate::git::{git, git_ok, git_transfer, git_with};
 use crate::inspect::sh;
@@ -90,7 +90,7 @@ pub struct Report {
 }
 
 pub enum Exported {
-    /// `no_start` and the site isn't running.
+    /// Nothing runs on the site (`no_start` and its box is stopped, no box, no base dir).
     NotRunning,
     Done(Report),
 }
@@ -266,7 +266,7 @@ fn unassigned(machine: &str, dir: &str, project: Option<&str>) -> Filed {
 type Filing<'a> = dyn Fn(&str, &str, Option<&str>) -> Option<Filed> + 'a;
 
 /// How a pass runs the script: argv, stdin, timeout.
-type Runner<'a> = dyn Fn(&[String], Option<&[u8]>, Duration) -> Result<Output> + 'a;
+type Runner<'a> = dyn Fn(&[String], Option<&[u8]>, Duration) -> Result<Option<Output>> + 'a;
 
 /// An opencode session found in a list.
 struct OcSession {
@@ -517,11 +517,11 @@ pub fn export_host(
             env: vec![],
         };
         let (code, stdout, stderr) = crate::driver::run(&launch, stdin, Some(timeout))?;
-        Ok(Output {
-            status: Status::Exited(code),
+        Ok(Some(Output {
+            code,
             stdout,
             stderr,
-        })
+        }))
     };
     let filing = |_: &str, dir: &str, project: Option<&str>| {
         for (site, base) in sites {
@@ -568,12 +568,11 @@ fn pass(
         (!dir.is_empty())
             .then(|| filing(base, dir, None).map_or(UNASSIGNED.to_string(), |f| f.stew))
     };
-    let out = run(&sh(EXPORT, list_args), None, LIST_TIMEOUT)?;
-
-    match out.status {
-        Status::NotRunning | Status::NoBox => return Ok(Exported::NotRunning),
-        Status::Exited(0) => {}
-        Status::Exited(_) => return Err(fail!("listing its sessions failed: {}", out.reason())),
+    let Some(out) = run(&sh(EXPORT, list_args), None, LIST_TIMEOUT)? else {
+        return Ok(Exported::NotRunning);
+    };
+    if !out.ok() {
+        return Err(fail!("listing its sessions failed: {}", out.reason()));
     }
     let mut report = Report::default();
     let mut base = None;
@@ -725,7 +724,8 @@ fn pass(
         &sh(EXPORT, &["send"]),
         Some(wanted.as_bytes()),
         SEND_TIMEOUT,
-    )?;
+    )?
+    .ok_or_else(|| fail!("sending its sessions failed: the site stopped meanwhile"))?;
     if !out.ok() {
         return Err(fail!("sending its sessions failed: {}", out.reason()));
     }

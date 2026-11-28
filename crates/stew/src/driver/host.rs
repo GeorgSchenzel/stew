@@ -7,7 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::{Driver, ExecOpts, Launch, Output, Port, Status, hc_session, run};
+use super::{Driver, ExecOpts, Launch, Output, Port, hc_session, run};
 use crate::error::{Result, fail};
 use crate::id;
 
@@ -82,7 +82,7 @@ impl Driver for Host {
         let out = self
             .exec(id, &hc, None, true, Some(STOP_TIMEOUT))
             .map_err(|e| fail!("stopping {id}'s runtime core failed: {e}"))?;
-        if !matches!(out.status, Status::Exited(0 | 127)) {
+        if !matches!(out.code, 0 | 127) {
             return Err(fail!(
                 "stopping {id}'s runtime core failed: {}",
                 out.reason()
@@ -164,17 +164,10 @@ impl Driver for Host {
         _no_start: bool,
         timeout: Option<Duration>,
     ) -> Result<Output> {
-        if self.existing_root(id)?.is_none() {
-            return Ok(Output {
-                status: Status::NoBox,
-                stdout: vec![],
-                stderr: vec![],
-            });
-        }
         let launch = self.launch(id, argv, &ExecOpts::default())?;
         let (code, stdout, stderr) = run(&launch, stdin, timeout)?;
         Ok(Output {
-            status: Status::Exited(code),
+            code,
             stdout,
             stderr,
         })
@@ -186,13 +179,9 @@ impl Driver for Host {
         stdin: Option<&[u8]>,
         _no_start: bool,
         timeout: Option<Duration>,
-    ) -> Result<Output> {
+    ) -> Result<Option<Output>> {
         if !self.dir.is_dir() {
-            return Ok(Output {
-                status: Status::NoBox,
-                stdout: vec![],
-                stderr: vec![],
-            });
+            return Ok(None);
         }
         let launch = Launch {
             argv: argv.to_vec(),
@@ -200,11 +189,11 @@ impl Driver for Host {
             env: vec![],
         };
         let (code, stdout, stderr) = run(&launch, stdin, timeout)?;
-        Ok(Output {
-            status: Status::Exited(code),
+        Ok(Some(Output {
+            code,
             stdout,
             stderr,
-        })
+        }))
     }
 
     fn base(&self) -> String {
@@ -230,18 +219,12 @@ mod tests {
         let h = Host::new(tmp.path().join("stews"), "/run/hub.sock".into());
         let id = "brisk-otter";
         assert!(h.stews().unwrap().is_empty());
-        assert_eq!(
+        assert!(
             h.exec_site(&["true".into()], None, true, None)
                 .unwrap()
-                .status,
-            Status::NoBox
+                .is_none()
         );
-        assert_eq!(
-            h.exec(id, &["true".into()], None, false, None)
-                .unwrap()
-                .status,
-            Status::NoBox
-        );
+        assert!(h.exec(id, &["true".into()], None, false, None).is_err());
         assert!(h.create(id).unwrap());
         let root = h.root(id).unwrap();
         assert!(root.ends_with("stews/brisk-otter"));
@@ -263,7 +246,7 @@ mod tests {
             out.stdout(),
             format!("{root}\nunix:/run/hub.sock stew-brisk-otter\nin")
         );
-        let out = h.exec_site(&sh("pwd"), None, true, None).unwrap();
+        let out = h.exec_site(&sh("pwd"), None, true, None).unwrap().unwrap();
         assert_eq!(out.stdout(), format!("{}\n", h.base()));
 
         h.remove(id).unwrap();
