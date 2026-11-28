@@ -264,7 +264,6 @@ impl Hub {
                 id,
                 &sh(CLONE, &[&notes_remote, id, LOCK]),
                 None,
-                None,
                 false,
                 None,
             ) {
@@ -353,7 +352,7 @@ impl Hub {
             let dirs: Vec<&str> = clones.iter().map(|c| c.dir.as_str()).collect();
             progress(format!("{id}: cloning notes {}", dirs.join(" ")).trim_end());
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let out = driver.exec(id, &sh(CLONE, &args), None, None, false, None)?;
+            let out = driver.exec(id, &sh(CLONE, &args), None, false, None)?;
             if !out.ok() {
                 return Err(fail!("cloning failed: {}", out.reason()));
             }
@@ -450,7 +449,7 @@ impl Hub {
         // the last lock: what is checked out now, all of it on its remotes
         progress(&format!("{id}: committing and pushing its lock"));
         let res = driver
-            .exec(id, &sh(LOCK, &["commit", id]), None, None, false, None)
+            .exec(id, &sh(LOCK, &["commit", id]), None, false, None)
             .and_then(|out| {
                 out.ok()
                     .then_some(())
@@ -497,7 +496,7 @@ impl Hub {
             &dir,
         ]
         .map(String::from);
-        let out = driver.exec(id, &argv, None, None, false, Some(ADD_TIMEOUT))?;
+        let out = driver.exec(id, &argv, None, false, Some(ADD_TIMEOUT))?;
         if !out.ok() {
             return Err(fail!("cloning {remote} into {id} failed: {}", out.reason()));
         }
@@ -573,7 +572,7 @@ impl Hub {
         }
         progress(&format!("{id}: removing {name}"));
         let argv = ["rm", "-rf", "--", name].map(String::from);
-        let out = driver.exec(id, &argv, None, None, false, None)?;
+        let out = driver.exec(id, &argv, None, false, None)?;
         if !out.ok() {
             return Err(fail!("removing {name} from {id} failed: {}", out.reason()));
         }
@@ -710,7 +709,6 @@ impl Hub {
                     no_start,
                     tty,
                     stdin: true,
-                    cwd: None,
                 },
             )?
         };
@@ -972,7 +970,7 @@ fn disconnect(driver: &dyn Driver, id: &str, warnings: &mut Vec<String>) -> Resu
     if let Err(e) = Hc.disconnect(id) {
         warnings.push(format!("disconnecting {id} from the runtime: {e}"));
     }
-    match driver.exec(id, &Hc.stop_there(), None, None, true, Some(STOP_TIMEOUT)) {
+    match driver.exec(id, &Hc.stop_there(), None, true, Some(STOP_TIMEOUT)) {
         Ok(out) if out.ok() => Ok(()),
         // stopped or gone, or no hc there (127): nothing of it runs
         Ok(out) if !matches!(out.status, driver::Status::Exited(_)) => Ok(()),

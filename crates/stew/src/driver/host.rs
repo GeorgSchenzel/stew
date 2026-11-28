@@ -121,27 +121,16 @@ impl Driver for Host {
         Ok(out)
     }
 
-    fn launch(&self, id: &str, argv: &[String], opts: &ExecOpts) -> Result<Launch> {
+    fn launch(&self, id: &str, argv: &[String], _opts: &ExecOpts) -> Result<Launch> {
         let root = self
             .existing_root(id)?
             .ok_or_else(|| fail!("stew {id} has no dir on this site"))?;
         if argv.is_empty() {
             return Err(fail!("no command"));
         }
-        let cwd = match &opts.cwd {
-            None => root,
-            Some(c) => {
-                super::check_cwd(c)?;
-                let dir = root.join(c);
-                if !dir.is_dir() {
-                    return Err(fail!("no dir {c} in stew {id}"));
-                }
-                dir
-            }
-        };
         Ok(Launch {
             argv: argv.to_vec(),
-            cwd: Some(cwd),
+            cwd: Some(root),
             env: self.env(id),
         })
     }
@@ -157,7 +146,6 @@ impl Driver for Host {
         id: &str,
         argv: &[String],
         stdin: Option<&[u8]>,
-        cwd: Option<&str>,
         _no_start: bool,
         timeout: Option<Duration>,
     ) -> Result<Output> {
@@ -168,11 +156,7 @@ impl Driver for Host {
                 stderr: vec![],
             });
         }
-        let opts = ExecOpts {
-            cwd: cwd.map(String::from),
-            ..ExecOpts::default()
-        };
-        let launch = self.launch(id, argv, &opts)?;
+        let launch = self.launch(id, argv, &ExecOpts::default())?;
         let (code, stdout, stderr) = run(&launch, stdin, timeout)?;
         Ok(Output {
             status: Status::Exited(code),
@@ -238,7 +222,7 @@ mod tests {
             Status::NoBox
         );
         assert_eq!(
-            h.exec(id, &["true".into()], None, None, false, None)
+            h.exec(id, &["true".into()], None, false, None)
                 .unwrap()
                 .status,
             Status::NoBox
@@ -255,7 +239,6 @@ mod tests {
                 id,
                 &sh("pwd; echo $STEW_HUB $HC_SESSION; cat"),
                 Some(b"in"),
-                None,
                 true,
                 None,
             )
@@ -267,14 +250,6 @@ mod tests {
         );
         let out = h.exec_site(&sh("pwd"), None, true, None).unwrap();
         assert_eq!(out.stdout(), format!("{}\n", h.base()));
-
-        // a dir relative to the root, or absolute; never '..'
-        fs::create_dir(tmp.path().join("stews/brisk-otter/sub")).unwrap();
-        let pwd = |cwd| h.exec(id, &["pwd".into()], None, Some(cwd), false, None);
-        assert_eq!(pwd("sub").unwrap().stdout(), format!("{root}/sub\n"));
-        let abs = tmp.path().to_string_lossy().into_owned();
-        assert_eq!(pwd(&abs).unwrap().stdout(), format!("{abs}\n"));
-        assert!(pwd("../x").is_err() && pwd("sub/../..").is_err() && pwd("").is_err());
 
         h.remove(id).unwrap();
         assert!(h.stews().unwrap().is_empty());

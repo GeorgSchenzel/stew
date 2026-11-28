@@ -40,27 +40,6 @@ pub struct ExecOpts {
     pub tty: bool,
     /// Stdin is forwarded.
     pub stdin: bool,
-    /// Where it runs: relative to the root (no `..`), or absolute; None: the root.
-    pub cwd: Option<String>,
-}
-
-/// A command's dir as `exec` takes it: relative to the root (plain components only), or
-/// absolute (e.g. under `$HOME`, for the agents' sessions).
-pub fn check_cwd(cwd: &str) -> Result<()> {
-    let p = Path::new(cwd);
-    if cwd.is_empty()
-        || p.components().any(|c| {
-            matches!(
-                c,
-                std::path::Component::ParentDir | std::path::Component::Prefix(_)
-            )
-        })
-    {
-        return Err(fail!(
-            "'{cwd}': a dir relative to the root without '..', or absolute"
-        ));
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,14 +106,12 @@ pub trait Driver: Send + Sync {
     fn launch(&self, id: &str, argv: &[String], opts: &ExecOpts) -> Result<Launch>;
     /// The command line of an interactive shell in the root.
     fn enter(&self, id: &str) -> Result<Launch>;
-    /// Runs `argv` with `stdin` in `cwd` (relative to the root, or absolute; None: the root)
-    /// and waits (at most `timeout`).
+    /// Runs `argv` with `stdin` in the root and waits (at most `timeout`).
     fn exec(
         &self,
         id: &str,
         argv: &[String],
         stdin: Option<&[u8]>,
-        cwd: Option<&str>,
         no_start: bool,
         timeout: Option<Duration>,
     ) -> Result<Output>;

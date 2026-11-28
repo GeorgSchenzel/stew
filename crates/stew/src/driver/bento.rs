@@ -228,7 +228,7 @@ impl Driver for Bento {
     }
 
     fn launch(&self, id: &str, argv: &[String], opts: &ExecOpts) -> Result<Launch> {
-        let root = self.root(id)?;
+        id::check(id)?;
         if argv.is_empty() {
             return Err(fail!("no command"));
         }
@@ -246,15 +246,6 @@ impl Driver for Bento {
         }
         if opts.tty {
             args.push("-t".into());
-        }
-        if let Some(cwd) = &opts.cwd {
-            super::check_cwd(cwd)?;
-            args.push("-w".into());
-            args.push(if cwd.starts_with('/') {
-                cwd.clone()
-            } else {
-                format!("{root}/{cwd}")
-            });
         }
         args.push("--".into());
         args.extend(argv.iter().cloned());
@@ -279,7 +270,6 @@ impl Driver for Bento {
         id: &str,
         argv: &[String],
         stdin: Option<&[u8]>,
-        cwd: Option<&str>,
         no_start: bool,
         timeout: Option<Duration>,
     ) -> Result<Output> {
@@ -287,7 +277,6 @@ impl Driver for Bento {
             no_start,
             tty: false,
             stdin: stdin.is_some(),
-            cwd: cwd.map(String::from),
         };
         let launch = self.launch(id, argv, &opts)?;
         let (code, stdout, stderr) = run(&launch, stdin, timeout)?;
@@ -376,7 +365,6 @@ mod tests {
                     no_start: true,
                     tty: false,
                     stdin: true,
-                    cwd: None,
                 },
             )
             .unwrap();
@@ -409,23 +397,6 @@ mod tests {
             ]
         );
         assert_eq!(b.root(ID).unwrap(), "/workspace/brisk-otter");
-
-        // a dir: relative to the stew's root, or absolute; never '..'
-        let opts = |cwd: &str| ExecOpts {
-            cwd: Some(cwd.into()),
-            tty: true,
-            ..ExecOpts::default()
-        };
-        let w = |cwd: &str| {
-            b.launch(ID, &argv, &opts(cwd))
-                .map(|l| l.argv[5..8].to_vec())
-        };
-        assert_eq!(
-            w("a/b").unwrap(),
-            ["-t", "-w", "/workspace/brisk-otter/a/b"]
-        );
-        assert_eq!(w("/root/.claude").unwrap(), ["-t", "-w", "/root/.claude"]);
-        assert!(w("../etc").is_err() && w("").is_err());
         assert!(b.launch("../x", &argv, &ExecOpts::default()).is_err());
         assert!(b.enter("../x").is_err() && b.root("../x").is_err());
     }
@@ -608,23 +579,21 @@ exit "$(cat "$d/$k.code" 2>/dev/null || echo 0)"
         f.answer("cell-rm", 125, "", "bento: busy\n");
         assert!(b.remove(ID).is_err());
 
-        // exec: in the cell, a dir under its root; 121/122 count unless ls shows it up
+        // exec: in the cell; 121/122 count unless ls shows it up
         f.calls();
         f.answer("exec", 0, "out", "");
         let out = b
-            .exec(ID, &["true".into()], Some(b"in"), Some("notes"), true, None)
+            .exec(ID, &["true".into()], Some(b"in"), true, None)
             .unwrap();
         assert!(out.ok() && out.stdout() == "out");
         assert_eq!(
             f.calls(),
-            [format!(
-                "exec dev --cell {ID} --no-start -i -w /workspace/{ID}/notes -- true"
-            )]
+            [format!("exec dev --cell {ID} --no-start -i -- true")]
         );
         f.answer("exec", 122, "", "bento: dev is not running\n");
         f.answer("cell-ls", 0, "[]", "");
         let status = |no_start| {
-            b.exec(ID, &["true".into()], None, None, no_start, None)
+            b.exec(ID, &["true".into()], None, no_start, None)
                 .unwrap()
                 .status
         };

@@ -69,14 +69,7 @@ pub fn check(driver: &dyn Driver, id: &str, clone: Option<&str>) -> Result<Check
     let local = if driver.sandbox() { "none" } else { "outside" };
     let mut args = vec![local];
     args.extend(clone);
-    let out = driver.exec(
-        id,
-        &sh(INSPECT, &args),
-        None,
-        None,
-        false,
-        Some(CHECK_TIMEOUT),
-    )?;
+    let out = driver.exec(id, &sh(INSPECT, &args), None, false, Some(CHECK_TIMEOUT))?;
     match out.status {
         Status::NotRunning => return Err(fail!("stew {id} is not running")),
         Status::NoBox => return Err(fail!("stew {id} is not on its site")),
