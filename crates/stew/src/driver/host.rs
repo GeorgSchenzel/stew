@@ -11,6 +11,9 @@ use super::{Driver, ExecOpts, Launch, Output, Port, Status, hc_session, run};
 use crate::error::{Result, fail};
 use crate::id;
 
+/// How long stopping a stew's own hc core may take.
+const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub struct Host {
     dir: PathBuf,
     /// The hub's socket, `STEW_HUB` for processes in its stews.
@@ -67,12 +70,24 @@ impl Driver for Host {
         }
     }
 
-    /// Stops nothing (no cell to stop on a host): says which processes work in the root
-    /// (by their cwd, from /proc), since what they change from here on is lost.
+    /// Stops the stew's own hc core there, its terminals with it (it would outlive the dir,
+    /// its agents with it); no hc there (127) is nothing to stop. There is no cell to stop on
+    /// a host: then it says which processes still work in the root (by their cwd, from
+    /// /proc), since what they change from here on is lost.
     fn stop(&self, id: &str) -> Result<Vec<String>> {
         let Some(root) = self.existing_root(id)? else {
             return Ok(vec![]);
         };
+        let hc = ["hc", "server", "stop", "--json"].map(String::from);
+        let out = self
+            .exec(id, &hc, None, true, Some(STOP_TIMEOUT))
+            .map_err(|e| fail!("stopping {id}'s runtime core failed: {e}"))?;
+        if !matches!(out.status, Status::Exited(0 | 127)) {
+            return Err(fail!(
+                "stopping {id}'s runtime core failed: {}",
+                out.reason()
+            ));
+        }
         let root = root.canonicalize().unwrap_or(root);
         let mut pids: Vec<String> = fs::read_dir("/proc")
             .into_iter()
@@ -92,7 +107,7 @@ impl Driver for Host {
         }
         pids.sort_by_key(|p| p.parse::<u64>().unwrap_or(0));
         Ok(vec![format!(
-            "processes still run in {} (pids {}): the host driver stops nothing, and what they change from here on is lost",
+            "processes still run in {} (pids {}): the host driver stops only the stew's hc core, and what they change from here on is lost",
             root.display(),
             pids.join(" ")
         )])

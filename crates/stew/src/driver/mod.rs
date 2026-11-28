@@ -93,8 +93,9 @@ pub trait Driver: Send + Sync {
     fn create(&self, id: &str) -> Result<bool>;
     /// Starts it (bento: boots the box) and makes sure it is there. Warnings.
     fn start(&self, id: &str) -> Result<Vec<String>>;
-    /// Stops everything that runs in it; the place stays and can be used again at once
-    /// (bento: `cell stop`). Warnings (the host driver stops nothing, and says what runs).
+    /// Stops what runs in it, its own hc core and the agents' terminals with it; the place
+    /// stays and can be used again at once (bento: `cell stop`, everything in the cell; host:
+    /// the stew's hc core). Warnings (the host driver says what still runs).
     fn stop(&self, id: &str) -> Result<Vec<String>>;
     /// Takes it off the site, everything in it.
     fn remove(&self, id: &str) -> Result<()>;

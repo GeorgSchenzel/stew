@@ -111,6 +111,8 @@ fn a_box_site() {
         .find(&format!("cell stop dev {id}\n"))
         .expect("the cell stopped");
     assert!(stop < c.find("exec dev -w /workspace").unwrap(), "{c}");
+    // one stop: the cell's ends its hc core too
+    assert!(!c.contains("server stop"), "{c}");
     assert!(c.ends_with(&format!("cell rm dev {id} --force\n")), "{c}");
     assert!(w.placed().get(&id).is_none());
 

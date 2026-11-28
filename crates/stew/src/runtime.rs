@@ -351,14 +351,6 @@ impl Hc {
             env: vec![],
         }
     }
-
-    /// The command that stops the stew's own core where it lives, its terminals with it
-    /// (a host stew's core outlives its dir otherwise).
-    pub fn stop_there(&self) -> Vec<String> {
-        ["hc", "server", "stop", "--json"]
-            .map(String::from)
-            .to_vec()
-    }
 }
 
 #[cfg(test)]

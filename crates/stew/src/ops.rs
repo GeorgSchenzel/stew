@@ -22,9 +22,6 @@ use crate::url::{looks_like_url, normalize, owner_name, repo_name};
 /// How long `repo add`'s clone may take.
 const ADD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
-/// How long stopping a stew's own runtime core may take at `down`.
-const STOP_TIMEOUT: Duration = Duration::from_secs(30);
-
 /// Marks a stew busy for one command; another command on it at once is refused.
 struct Busy<'a> {
     hub: &'a Hub,
@@ -393,28 +390,26 @@ impl Hub {
             connect(driver, id, warnings);
             e
         };
-        // its agents stop, so nothing writes into it from here on
-        progress(&format!("{id}: stopping its agents"));
-        if let Err(e) = disconnect(driver, id, &mut warnings) {
-            if !force {
-                return Err(undo(
-                    &mut warnings,
-                    Error::Refused(format!(
-                        "{e}, nothing taken down (--force anyway; its agents may still run)"
-                    )),
-                ));
-            }
-            warnings.push(format!("{e} (--force)"));
+        // first its machine is forgotten: one still there would start the stew's core again
+        // through its via (a failure is a warning)
+        if let Err(e) = Hc.disconnect(id) {
+            warnings.push(format!("disconnecting {id} from the runtime: {e}"));
         }
-        // and whatever else runs in it (a `claude` started in a shell, a dev server): in a
-        // box its cell is stopped, so nothing writes while it is checked and removed
+        // then everything in it stops, its agents and their core with it (in a box its cell;
+        // on a host its core, and what else still runs is named), so nothing writes while it
+        // is checked and removed
+        progress(&format!(
+            "{id}: stopping its agents and what else runs in it"
+        ));
         match driver.stop(id) {
             Ok(w) => warnings.extend(w),
             Err(e) if force => warnings.push(format!("{e} (--force)")),
             Err(e) => {
                 return Err(undo(
                     &mut warnings,
-                    Error::Refused(format!("{e}, nothing taken down (--force anyway)")),
+                    Error::Refused(format!(
+                        "{e}, nothing taken down (--force anyway; its agents may still run)"
+                    )),
                 ));
             }
         }
@@ -946,27 +941,6 @@ fn connect(driver: &dyn Driver, id: &str, warnings: &mut Vec<String>) {
         warnings.push(format!(
             "{id} is not connected to the agent runtime: {e} (`stew up {id}` tries again)"
         ));
-    }
-}
-
-/// Before a stew goes: forget its machine, then stop its own core where it lives (on the
-/// host it would outlive the dir, its agents with it). In that order: a machine still
-/// there would start the core again through its via. A machine that can't be forgotten is
-/// a warning; a core that can't be stopped is the error (its agents may still write).
-fn disconnect(driver: &dyn Driver, id: &str, warnings: &mut Vec<String>) -> Result<()> {
-    if let Err(e) = Hc.disconnect(id) {
-        warnings.push(format!("disconnecting {id} from the runtime: {e}"));
-    }
-    match driver.exec(id, &Hc.stop_there(), None, true, Some(STOP_TIMEOUT)) {
-        Ok(out) if out.ok() => Ok(()),
-        // stopped or gone, or no hc there (127): nothing of it runs
-        Ok(out) if !matches!(out.status, driver::Status::Exited(_)) => Ok(()),
-        Ok(out) if out.status == driver::Status::Exited(127) => Ok(()),
-        Ok(out) => Err(fail!(
-            "stopping {id}'s runtime core failed: {}",
-            out.reason()
-        )),
-        Err(e) => Err(fail!("stopping {id}'s runtime core failed: {e}")),
     }
 }
 

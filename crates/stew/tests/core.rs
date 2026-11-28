@@ -359,7 +359,7 @@ fn down_refuses_unpushed_work() {
     );
     assert_eq!(subject, "stew: lock");
 
-    // on a host nothing is stopped: what still runs in the root is said
+    // on a host only the stew's hc core is stopped: what still runs in the root is said
     w.ok(&["up", &id]);
     let mut running = common::Kid(
         std::process::Command::new("sleep")
