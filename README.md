@@ -89,7 +89,8 @@ the transcripts checkout (`~/.local/share/stew/transcripts`).
 - `src/transcripts.rs`: one pass per site (`export.sh` outside every cell) over every
   session there (in a box all of HOME; on a host what ran in the site's dir), claude's jsonl
   files and opencode's sessions, filed as `<id>/<agent>-<session>.json[l]` plus
-  `.meta.json` by the stew whose root they ran under, the rest as `unassigned/`; hourly
+  `.meta.json` by the stew whose root they ran under, the rest as
+  `unassigned/<site>/<project dir>/`; hourly
   and at `down` (which refuses unless its own stew's sessions went), committed daily or at
   once. Claude's sub-agents (`<session>/subagents/<agent>.jsonl`) go to
   `<id>/claude-<session>/subagents/<agent>.jsonl`, with our `.meta.json` and claude's own as
@@ -105,6 +106,15 @@ the transcripts checkout (`~/.local/share/stew/transcripts`).
 `site:` (the default), `agent:`, `model:`, `sites:` (default `desktop: {driver: bento}`
 and `desktop-host: {driver: host}`), e.g. `{driver: bento, box: stews}`,
 `{driver: host, root: ~/projects/stews}`.
+
+`host_sessions: {claude: [~/.claude, ~/.claude-2]}` (off when absent) adds a host pass to
+`stew export` (hourly): every claude config dir listed has its `projects/` read (each real
+dir once, however many configs link to it; no link below it followed; never written),
+sessions and sub-agents, no `tool-results/`. With it, **every claude conversation on the
+host goes into the transcripts repo**: one that ran in a host site's stew under that stew
+(as that site's pass files it, never twice), everything else under
+`unassigned/<host name>/<project dir>/`. opencode has no host pass. A problem in it is a
+warning, never a refusal of `down`.
 
 ## Nix
 `homeManagerModules.default` (`services.stew.enable`): the package, hc, and the units

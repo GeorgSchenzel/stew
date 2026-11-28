@@ -21,7 +21,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::driver::{Driver, Status};
+use crate::driver::{Driver, Output, Status};
 use crate::error::{Result, fail};
 use crate::git::{git, git_ok, git_with};
 use crate::inspect::sh;
@@ -207,11 +207,35 @@ fn oc_time(v: &Value, key: &str) -> Option<String> {
     }
 }
 
-/// The stew a session ran in and where, from the dir it ran in: under `base/<id>` that
-/// stew; anywhere else unassigned (`all`: a box, whose every session is the site's), or none
-/// (a host: not the site's).
-fn file_under(base: &str, dir: &str, all: bool) -> Option<(String, String)> {
-    let unassigned = || (UNASSIGNED.to_string(), dir.to_string());
+/// Where a session goes: the stew it ran in (or `unassigned`), the folder of the checkout its
+/// files go in (`<id>`, or `unassigned/<machine>/<project>`), and where it ran (relative to
+/// the stew's root; unassigned, as it is).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Filed {
+    pub stew: String,
+    pub folder: String,
+    pub dir: String,
+}
+
+/// A dir as claude names its project dirs: every non-alphanumeric a dash.
+fn project_of(dir: &str) -> String {
+    dir.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+/// A site's filing of a session by the dir it ran in: under `base/<id>` that stew; else
+/// unassigned under `machine` (the site's name) and its project (claude's project dir, or
+/// the dir's), anywhere with `all` (a box, whose every session is the site's), else only
+/// under `base` (a host site: the rest of the host is not the site's).
+fn site_filing(
+    base: &str,
+    dir: &str,
+    all: bool,
+    machine: &str,
+    project: Option<&str>,
+) -> Option<Filed> {
+    let unassigned = || unassigned(machine, dir, project);
     let Some(rest) = under(base, dir) else {
         return all.then(unassigned);
     };
@@ -219,53 +243,77 @@ fn file_under(base: &str, dir: &str, all: bool) -> Option<(String, String)> {
     if first == "." || crate::id::check(first).is_err() {
         return Some(unassigned());
     }
-    Some((first.to_string(), inner.to_string()))
+    Some(Filed {
+        stew: first.to_string(),
+        folder: first.to_string(),
+        dir: inner.to_string(),
+    })
 }
 
-/// The stew the problems about `dir` concern (`None` for none named).
-fn concerns(base: &str, dir: &str) -> Option<String> {
-    if dir.is_empty() {
-        return None;
+/// A session that ran in no stew: `unassigned/<machine>/<project>`.
+fn unassigned(machine: &str, dir: &str, project: Option<&str>) -> Filed {
+    Filed {
+        stew: UNASSIGNED.into(),
+        folder: format!(
+            "{UNASSIGNED}/{machine}/{}",
+            project.map_or_else(|| project_of(dir), String::from)
+        ),
+        dir: dir.to_string(),
     }
-    file_under(base, dir, true).map(|(stew, _)| stew)
 }
+
+/// How a pass files a session: by the base it ran in, the session's dir and its project.
+type Filing<'a> = dyn Fn(&str, &str, Option<&str>) -> Option<Filed> + 'a;
+
+/// How a pass runs the script: argv, stdin, timeout.
+type Runner<'a> = dyn Fn(&[String], Option<&[u8]>, Duration) -> Result<Output> + 'a;
 
 /// An opencode session found in a list.
 struct OcSession {
     /// The dir its list ran in (what `send` runs export in).
     ran: String,
+    folder: String,
     meta: Meta,
 }
 
 /// A claude session (or a sub-agent's) found by `list`.
 struct ClaudeSession {
     file: String,
-    /// Its name in the checkout, without the extension: `claude-<session>`, or
+    folder: String,
+    /// Its name in its folder, without the extension: `claude-<session>`, or
     /// `claude-<session>/subagents/<agent>` for a sub-agent.
     key: String,
     meta: Meta,
 }
 
-/// A claude file's session, sub-agent and key: `<project>/<session>.jsonl`, or
-/// `<project>/<session>/subagents/<agent>.jsonl`; `None` for a name that can't be a file's.
-fn claude_key(file: &str) -> Option<(String, Option<String>, String)> {
+/// A claude file's project dir, session, sub-agent and key: `<project>/<session>.jsonl`,
+/// or `<project>/<session>/subagents/<agent>.jsonl`; `None` for a name that can't be a
+/// file's.
+fn claude_key(file: &str) -> Option<(String, String, Option<String>, String)> {
     let p = Path::new(file);
     let stem = p.file_name()?.to_str()?.strip_suffix(".jsonl")?;
     let parent = p.parent()?;
-    let (session, sub) = if parent.file_name()?.to_str()? == "subagents" {
-        let session = parent.parent()?.file_name()?.to_str()?;
-        (session, Some(stem))
+    let (project, session, sub) = if parent.file_name()?.to_str()? == "subagents" {
+        let session_dir = parent.parent()?;
+        let session = session_dir.file_name()?.to_str()?;
+        (session_dir.parent()?, session, Some(stem))
     } else {
-        (stem, None)
+        (parent, stem, None)
     };
-    if !session_ok(session) || !sub.is_none_or(session_ok) {
+    let project = project.file_name()?.to_str()?;
+    if !session_ok(session) || !sub.is_none_or(session_ok) || !session_ok(project) {
         return None;
     }
     let key = match sub {
         Some(a) => format!("claude-{session}/subagents/{a}"),
         None => format!("claude-{session}"),
     };
-    Some((session.to_string(), sub.map(String::from), key))
+    Some((
+        project.to_string(),
+        session.to_string(),
+        sub.map(String::from),
+        key,
+    ))
 }
 
 pub struct Transcripts {
@@ -428,22 +476,94 @@ impl Transcripts {
     }
 }
 
-/// Exports a site's sessions into the checkout. The script runs on the site (`no_start`:
-/// not if it is stopped); `lock` guards the checkout while files are written.
+/// Exports a site's sessions into the checkout (unassigned ones under `machine`, the
+/// site's name). The script runs on the site (`no_start`: not if it is stopped); `lock`
+/// guards the checkout while files are written.
 pub fn export(
     tr: &Transcripts,
     lock: &std::sync::Mutex<()>,
     driver: &dyn Driver,
+    machine: &str,
     no_start: bool,
 ) -> Result<Exported> {
     let all = driver.sandbox();
     let scope = if all { "all" } else { "base" };
-    let out = driver.exec_site(
-        &sh(EXPORT, &["list", scope]),
-        None,
-        no_start,
-        Some(LIST_TIMEOUT),
-    )?;
+    let run = |argv: &[String], stdin: Option<&[u8]>, timeout: Duration| {
+        driver.exec_site(argv, stdin, no_start, Some(timeout))
+    };
+    let filing = |base: &str, dir: &str, project: Option<&str>| {
+        site_filing(base, dir, all, machine, project)
+    };
+    pass(tr, lock, &run, &["list", scope], &filing)
+}
+
+/// The host pass: every claude session of the host's claude config `dirs` (each `projects`
+/// dir read once, however many configs share it through a link), read here, never
+/// written. One that ran in a host site's dir (`sites`: name, dir) is filed as that site's
+/// pass files it (under its stew: never twice); the rest under `unassigned/<machine>/`.
+pub fn export_host(
+    tr: &Transcripts,
+    lock: &std::sync::Mutex<()>,
+    dirs: &[PathBuf],
+    machine: &str,
+    sites: &[(String, String)],
+) -> Result<Report> {
+    let run = |argv: &[String], stdin: Option<&[u8]>, timeout: Duration| {
+        let launch = crate::driver::Launch {
+            argv: argv.to_vec(),
+            cwd: Some(PathBuf::from("/")),
+            env: vec![],
+        };
+        let (code, stdout, stderr) = crate::driver::run(&launch, stdin, Some(timeout))?;
+        Ok(Output {
+            status: Status::Exited(code),
+            stdout,
+            stderr,
+        })
+    };
+    let filing = |_: &str, dir: &str, project: Option<&str>| {
+        for (site, base) in sites {
+            if under(base, dir).is_some() {
+                return site_filing(base, dir, false, site, project);
+            }
+        }
+        Some(unassigned(machine, dir, project))
+    };
+    let mut seen = BTreeSet::new();
+    let mut report = Report::default();
+    for d in dirs {
+        // the link that `projects` itself may be is followed, none below it
+        let Ok(projects) = d.join("projects").canonicalize() else {
+            continue;
+        };
+        if !seen.insert(projects.clone()) {
+            continue;
+        }
+        let projects = projects.to_string_lossy().into_owned();
+        if let Exported::Done(r) = pass(tr, lock, &run, &["list", "claude", &projects], &filing)? {
+            report.sessions += r.sessions;
+            report.written += r.written;
+            report.problems.extend(r.problems);
+        }
+    }
+    Ok(report)
+}
+
+/// One pass of the export script: `list` (with `list_args`), what changed, `send`.
+fn pass(
+    tr: &Transcripts,
+    lock: &std::sync::Mutex<()>,
+    run: &Runner,
+    list_args: &[&str],
+    filing: &Filing,
+) -> Result<Exported> {
+    // whose problems about a dir are: its stew's (`None`: no dir named)
+    let concerns = |base: &str, dir: &str| -> Option<String> {
+        (!dir.is_empty())
+            .then(|| filing(base, dir, None).map_or(UNASSIGNED.to_string(), |f| f.stew))
+    };
+    let out = run(&sh(EXPORT, list_args), None, LIST_TIMEOUT)?;
+
     match out.status {
         Status::NotRunning | Status::NoBox => return Ok(Exported::NotRunning),
         Status::Exited(0) => {}
@@ -464,25 +584,26 @@ pub fn export(
                 "C" if f.len() == 4 => {
                     let base = base.as_deref().unwrap_or("/");
                     let file = &f[1];
-                    let Some((stew, dir)) = file_under(base, &f[3], all) else {
-                        continue;
-                    };
-                    let Some((session, subagent, key)) = claude_key(file) else {
+                    let Some((project, session, subagent, key)) = claude_key(file) else {
                         report.problems.push(Problem {
-                            stew: Some(stew),
+                            stew: concerns(base, &f[3]),
                             text: format!("claude session {file}: a bad name"),
                         });
                         continue;
                     };
+                    let Some(filed) = filing(base, &f[3], Some(&project)) else {
+                        continue;
+                    };
                     claude.push(ClaudeSession {
                         file: file.clone(),
+                        folder: filed.folder,
                         key,
                         meta: Meta {
                             agent: "claude".into(),
                             version: None,
-                            stew,
+                            stew: filed.stew,
                             session,
-                            dir,
+                            dir: filed.dir,
                             created: None,
                             updated: None,
                             sha256: Some(f[2].clone()),
@@ -537,17 +658,18 @@ pub fn export(
                 });
                 continue;
             }
-            let Some((stew, dir)) = file_under(&base, dir, all) else {
+            let Some(filed) = filing(&base, dir, None) else {
                 continue;
             };
             oc.entry(sid.to_string()).or_insert(OcSession {
                 ran: ran.clone(),
+                folder: filed.folder,
                 meta: Meta {
                     agent: "opencode".into(),
                     version: oc_version.clone(),
-                    stew,
+                    stew: filed.stew,
                     session: sid.to_string(),
-                    dir,
+                    dir: filed.dir,
                     created: oc_time(&s, "created"),
                     updated: oc_time(&s, "updated"),
                     sha256: None,
@@ -560,28 +682,28 @@ pub fn export(
 
     // what changed since the last export
     let mut wanted = String::new();
-    let mut by_file: BTreeMap<String, (String, Meta)> = BTreeMap::new();
+    let mut by_file: BTreeMap<String, (String, String, Meta)> = BTreeMap::new();
     for c in claude {
-        let had = tr.meta(&c.meta.stew, &c.key);
-        let content = tr.path(&c.meta.stew, &format!("{}.jsonl", c.key));
+        let had = tr.meta(&c.folder, &c.key);
+        let content = tr.path(&c.folder, &format!("{}.jsonl", c.key));
         if had.as_ref().and_then(|m| m.sha256.as_ref()) == c.meta.sha256.as_ref()
             && content.is_file()
         {
             continue;
         }
         wanted.push_str(&format!("C\t{}\n", c.file));
-        by_file.insert(c.file, (c.key, c.meta));
+        by_file.insert(c.file, (c.folder, c.key, c.meta));
     }
-    let mut by_id: BTreeMap<String, Meta> = BTreeMap::new();
+    let mut by_id: BTreeMap<String, (String, Meta)> = BTreeMap::new();
     for (sid, s) in oc {
         let key = format!("opencode-{sid}");
-        let had = tr.meta(&s.meta.stew, &key);
-        let content = tr.path(&s.meta.stew, &format!("{key}.json"));
+        let had = tr.meta(&s.folder, &key);
+        let content = tr.path(&s.folder, &format!("{key}.json"));
         if had.as_ref() == Some(&s.meta) && content.is_file() {
             continue;
         }
         wanted.push_str(&format!("O\t{}\t{sid}\n", s.ran));
-        by_id.insert(sid, s.meta);
+        by_id.insert(sid, (s.folder, s.meta));
     }
     if wanted.is_empty() {
         return Ok(Exported::Done(report));
@@ -590,14 +712,13 @@ pub fn export(
     let stew_of = |key: &str| {
         by_file
             .get(key)
-            .map(|(_, m)| m.stew.clone())
-            .or_else(|| by_id.get(key).map(|m| m.stew.clone()))
+            .map(|(_, _, m)| m.stew.clone())
+            .or_else(|| by_id.get(key).map(|(_, m)| m.stew.clone()))
     };
-    let out = driver.exec_site(
+    let out = run(
         &sh(EXPORT, &["send"]),
         Some(wanted.as_bytes()),
-        no_start,
-        Some(SEND_TIMEOUT),
+        SEND_TIMEOUT,
     )?;
     if !out.ok() {
         return Err(fail!("sending its sessions failed: {}", out.reason()));
@@ -620,28 +741,27 @@ pub fn export(
                 answered.insert(f[1].clone());
             }
             Rec::Blob(f, bytes) if f.len() == 3 && f[0] == "F" && f[1] == "C" => {
-                let Some((key, mut meta)) = by_file.get(&f[2]).cloned() else {
+                let Some((folder, key, mut meta)) = by_file.get(&f[2]).cloned() else {
                     return Err(fail!("the export sent {}, which was not asked for", f[2]));
                 };
                 let (version, created, updated) = claude_facts(&bytes);
                 meta.version = version;
                 meta.created = created;
                 meta.updated = updated;
-                report.written +=
-                    usize::from(tr.put(&meta.stew, &format!("{key}.jsonl"), &bytes)?);
-                report.written += usize::from(tr.put_meta(&meta.stew, &key, &meta)?);
+                report.written += usize::from(tr.put(&folder, &format!("{key}.jsonl"), &bytes)?);
+                report.written += usize::from(tr.put_meta(&folder, &key, &meta)?);
                 answered.insert(f[2].clone());
             }
             // a sub-agent's own meta from claude, beside our metadata
             Rec::Blob(f, bytes) if f.len() == 3 && f[0] == "F" && f[1] == "M" => {
-                let Some((key, meta)) = by_file.get(&f[2]) else {
+                let Some((folder, key, _)) = by_file.get(&f[2]) else {
                     return Err(fail!("the export sent {}, which was not asked for", f[2]));
                 };
                 report.written +=
-                    usize::from(tr.put(&meta.stew, &format!("{key}.claude-meta.json"), &bytes)?);
+                    usize::from(tr.put(folder, &format!("{key}.claude-meta.json"), &bytes)?);
             }
             Rec::Blob(f, bytes) if f.len() == 3 && f[0] == "F" && f[1] == "O" => {
-                let Some(meta) = by_id.get(&f[2]) else {
+                let Some((folder, meta)) = by_id.get(&f[2]) else {
                     return Err(fail!(
                         "the export sent opencode session {}, which was not asked for",
                         f[2]
@@ -656,9 +776,8 @@ pub fn export(
                     continue;
                 }
                 let key = format!("opencode-{}", meta.session);
-                report.written +=
-                    usize::from(tr.put(&meta.stew, &format!("{key}.json"), &bytes)?);
-                report.written += usize::from(tr.put_meta(&meta.stew, &key, meta)?);
+                report.written += usize::from(tr.put(folder, &format!("{key}.json"), &bytes)?);
+                report.written += usize::from(tr.put_meta(folder, &key, meta)?);
             }
             _ => return Err(fail!("bad export record from send")),
         }
@@ -719,22 +838,36 @@ mod tests {
 
     #[test]
     fn sessions_are_filed_by_root() {
-        let f = |dir, all| file_under("/w", dir, all);
-        let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
-        assert_eq!(f("/w/brisk-otter", false), pair("brisk-otter", "."));
+        let f =
+            |dir, all| site_filing("/w", dir, all, "box", None).map(|f| (f.stew, f.folder, f.dir));
+        let t = |a: &str, b: &str, c: &str| Some((a.to_string(), b.to_string(), c.to_string()));
+        assert_eq!(
+            f("/w/brisk-otter", false),
+            t("brisk-otter", "brisk-otter", ".")
+        );
         assert_eq!(
             f("/w/brisk-otter/app/src", true),
-            pair("brisk-otter", "app/src")
+            t("brisk-otter", "brisk-otter", "app/src")
         );
-        assert_eq!(f("/w", false), pair(UNASSIGNED, "/w"));
+        assert_eq!(f("/w", false), t(UNASSIGNED, "unassigned/box/-w", "/w"));
         assert_eq!(
             f("/w/Not_An_Id/x", false),
-            pair(UNASSIGNED, "/w/Not_An_Id/x")
+            t(
+                UNASSIGNED,
+                "unassigned/box/-w-Not-An-Id-x",
+                "/w/Not_An_Id/x"
+            )
         );
-        // outside the site's dir: a box's, never a host's
-        assert_eq!(f("/home/me", true), pair(UNASSIGNED, "/home/me"));
+        // outside the site's dir: a box's, never a host site's
+        assert_eq!(
+            f("/home/me", true),
+            t(UNASSIGNED, "unassigned/box/-home-me", "/home/me")
+        );
         assert_eq!(f("/home/me", false), None);
         assert_eq!(f("/wx/a-b", false), None);
+        // claude's own project dir names the folder when there is one
+        let g = site_filing("/w", "/x", true, "box", Some("-x"));
+        assert_eq!(g.unwrap().folder, "unassigned/box/-x");
     }
 
     #[test]

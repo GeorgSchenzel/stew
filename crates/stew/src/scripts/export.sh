@@ -1,9 +1,12 @@
 # Sessions export, run on a site in the dir that holds its stews (the base: `/workspace` in
 # a box), outside every stew, through the driver's exec_site, with each agent's own tools:
-#   sh -c "$script" stew list <scope>  what there is, then DONE
+#   sh -c "$script" stew list <scope> [<projects dir>]  what there is, then DONE
 #   sh -c "$script" stew send <wanted  the wanted sessions' contents, then DONE
-# scope: `all` (every session in this HOME: a box) or `base` (claude's sessions that ran in
-# the base or below: a host, whose HOME has more than stews).
+# scope: `all` (every session in this HOME: a box), `base` (claude's sessions that ran in
+# the base or below: a host site, whose HOME has more than stews) or `claude` (every claude
+# session of <projects dir>, nothing of opencode: the hub's host pass). Claude's sessions are
+# read from <projects dir>, else `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects`; links below
+# it are never followed.
 # list prints
 #   R <base>                                     the base (physical path)
 #   C <file> <sha256> <cwd>                      a claude session jsonl, or a sub-agent's
@@ -63,7 +66,7 @@ list)
 	scope=${2:-base}
 	printf 'R\t%s\n' "$base"
 	# claude: ~/.claude/projects/<the dir, every non-alphanumeric a dash>/<session>.jsonl
-	cdir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects
+	cdir=${3:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects}
 	enc=$(printf '%s' "$base" | sed 's/[^A-Za-z0-9]/-/g')
 	if [ -d "$cdir" ]; then
 		for d in "$cdir"/*; do
@@ -94,7 +97,7 @@ list)
 			done
 		done
 	fi
-	if command -v opencode >/dev/null 2>&1; then
+	if [ "$scope" != claude ] && command -v opencode >/dev/null 2>&1; then
 		v=$(opencode --version 2>/dev/null | head -n 1)
 		printf 'V\topencode\t%s\n' "$v"
 		# the base and each stew's root (no repo: one project), and a clone per repo (its

@@ -406,7 +406,7 @@ impl Hub {
         // the site's sessions, its own among them (fail-closed: they stay in the box's
         // HOME, but an export that fails now may fail for good)
         progress(&format!("{id}: exporting the sessions on {site}"));
-        match self.export_site(config, driver, id, &mut warnings) {
+        match self.export_site(config, driver, &site, id, &mut warnings) {
             Ok(()) => {}
             Err(e) if force => warnings.push(format!("sessions not exported (--force): {e}")),
             Err(e) => {
@@ -725,6 +725,7 @@ impl Hub {
         &self,
         config: &Config,
         driver: &dyn Driver,
+        site: &str,
         id: &str,
         warnings: &mut Vec<String>,
     ) -> Result<()> {
@@ -735,7 +736,7 @@ impl Hub {
             ));
             return Ok(());
         };
-        let r = match transcripts::export(&tr, &self.transcripts, driver, false)? {
+        let r = match transcripts::export(&tr, &self.transcripts, driver, site, false)? {
             Exported::NotRunning => return Err(fail!("the site is not running")),
             Exported::Done(r) => r,
         };
@@ -774,8 +775,9 @@ impl Hub {
         }
     }
 
-    /// `stew export`: every site's sessions (a stopped box is skipped, never booted), then
-    /// the daily commit (or one now with `push`) and the push.
+    /// `stew export`: every site's sessions (a stopped box is skipped, never booted), with
+    /// `host_sessions:` the host's own claude sessions, then the daily commit (or one now
+    /// with `push`) and the push.
     pub fn export(&self, config: &Config, push: bool) -> Result<Reply> {
         let mut warnings = Vec::new();
         let Some(tr) = self.transcripts_ready(config, &mut warnings)? else {
@@ -785,9 +787,13 @@ impl Hub {
             ));
         };
         let mut lines = Vec::new();
+        let mut host_sites = Vec::new();
         for (name, site) in config.sites() {
             let driver = driver::for_site(&site, &self.paths, &self.socket);
-            match transcripts::export(&tr, &self.transcripts, driver.as_ref(), true) {
+            if !driver.sandbox() {
+                host_sites.push((name.clone(), driver.base()));
+            }
+            match transcripts::export(&tr, &self.transcripts, driver.as_ref(), &name, true) {
                 Ok(Exported::NotRunning) => lines.push(format!("{name}: not running, skipped")),
                 Ok(Exported::Done(r)) => {
                     for p in &r.problems {
@@ -810,8 +816,38 @@ impl Hub {
                 }
             }
         }
+        if let Some(host) = &config.host_sessions {
+            let dirs: Vec<_> = host.claude.iter().map(|d| self.paths.expand(d)).collect();
+            let machine = hostname();
+            match transcripts::export_host(&tr, &self.transcripts, &dirs, &machine, &host_sites) {
+                Ok(r) => {
+                    for p in &r.problems {
+                        warnings.push(format!("host: {p}"));
+                    }
+                    lines.push(format!(
+                        "host {machine}: {} session(s), {} file(s) written",
+                        r.sessions, r.written
+                    ));
+                }
+                Err(e) => warnings.push(format!("host {machine}: {e}")),
+            }
+        }
         self.publish(config, push, &mut warnings);
         Ok(Reply::Exported { lines, warnings })
+    }
+}
+
+/// This host's name (for its sessions' folder in the transcripts), `host` when it has none.
+fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: a plain syscall writing into a buffer of the length given
+    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
+    let name = String::from_utf8_lossy(buf.split(|&b| b == 0).next().unwrap_or_default())
+        .replace('/', "-");
+    if ok && !name.is_empty() {
+        name
+    } else {
+        "host".into()
     }
 }
 

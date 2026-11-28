@@ -43,8 +43,20 @@ struct T {
     fix: PathBuf,
 }
 
+/// A dir as claude names its project dirs.
+fn enc(dir: &Path) -> String {
+    dir.to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
 fn setup() -> T {
-    let mut w = World::new("");
+    setup_with("")
+}
+
+fn setup_with(extra: &str) -> T {
+    let mut w = World::new(extra);
     let bin = w.env.base.join("bin");
     let fix = w.env.base.join("oc");
     fs::create_dir_all(&fix).unwrap();
@@ -79,12 +91,12 @@ impl T {
 
     /// A claude session jsonl under `~/.claude/projects/<cwd encoded>/`.
     fn claude(&self, session: &str, cwd: &Path, lines: &[&str]) -> PathBuf {
-        let enc: String = cwd
-            .to_string_lossy()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect();
-        let d = self.w.env.home.join(".claude/projects").join(enc);
+        self.claude_in(&self.w.env.home.join(".claude"), session, cwd, lines)
+    }
+
+    /// A claude session jsonl in claude config dir `config`.
+    fn claude_in(&self, config: &Path, session: &str, cwd: &Path, lines: &[&str]) -> PathBuf {
+        let d = config.join("projects").join(enc(cwd));
         fs::create_dir_all(&d).unwrap();
         let f = d.join(format!("{session}.jsonl"));
         let mut text = String::from("{\"type\":\"summary\",\"summary\":\"s\"}\n");
@@ -176,6 +188,8 @@ fn sessions_are_filed_by_the_stew_they_ran_in() {
         "{}",
         out.stdout
     );
+    // no `host_sessions:`: no host pass
+    assert!(!out.stdout.contains("host "), "{}", out.stdout);
     // the first export commits (nothing was committed before) and pushes
     assert_eq!(
         t.pushed(&format!("{id}/claude-s1.jsonl")).as_deref(),
@@ -194,7 +208,12 @@ fn sessions_are_filed_by_the_stew_they_ran_in() {
         "a"
     );
     assert!(t.pushed(&format!("{id}-x/claude-s3.jsonl")).is_some());
-    let meta = json(&t.pushed("unassigned/claude-s5.meta.json").unwrap());
+    // unassigned: under the site's name and its project dir
+    let project = enc(&w.stews);
+    let meta = json(
+        &t.pushed(&format!("unassigned/t/{project}/claude-s5.meta.json"))
+            .unwrap(),
+    );
     // unassigned: where it ran, as it is
     assert_eq!(meta["stew"], "unassigned");
     assert_eq!(meta["dir"], w.stews.to_str().unwrap());
@@ -451,4 +470,95 @@ fn down_waits_only_for_its_own_sessions() {
         r.stderr
     );
     assert!(w.root(&other).exists());
+}
+
+/// `host_sessions:`: the host's own claude sessions, from scratch config dirs: one outside
+/// every stew under `unassigned/<machine>/<project>/`, one in a host stew's root under that
+/// stew (once, however many dirs have it), a sub-agent with its session, a `projects` that
+/// is a link to another config's read once, links below it never followed, nothing
+/// written into them.
+#[test]
+fn the_host_pass() {
+    let scratch = common::Env::new();
+    let (c1, c2) = (scratch.base.join("cfg1"), scratch.base.join("cfg2"));
+    let t = setup_with(&format!(
+        "host_sessions:\n  claude: [{}, {}, ~/.claude, {}/none]\n",
+        c1.display(),
+        c2.display(),
+        scratch.base.display()
+    ));
+    let w = &t.w;
+    let id = w.new_stew(&[]);
+    let root = w.root(&id);
+    let talk = PathBuf::from("/elsewhere/talk");
+    let x = t.claude_in(&c1, "x", &talk, &["design"]);
+    t.subagent(&x, "agent-q", &talk);
+    t.claude_in(&c1, "y", &root, &["in the stew"]);
+    // the same session where the host site's own pass finds it too
+    t.claude("y", &root, &["in the stew"]);
+    fs::create_dir_all(&c2).unwrap();
+    std::os::unix::fs::symlink(c1.join("projects"), c2.join("projects")).unwrap();
+    // a link below `projects`: never followed
+    let other = scratch.base.join("other");
+    let far = Path::new("/elsewhere/z");
+    t.claude_in(&other, "z", far, &["no"]);
+    std::os::unix::fs::symlink(
+        other.join("projects").join(enc(far)),
+        c1.join("projects/linked"),
+    )
+    .unwrap();
+    let listing = |d: &Path| {
+        let out = Command::new("find").arg(d).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let before = listing(&c1);
+
+    let out = w.ok(&["export", "--push"]);
+    let machine = fs::read_to_string("/proc/sys/kernel/hostname")
+        .unwrap()
+        .trim()
+        .to_string();
+    // cfg1 (x, its sub-agent, y) and ~/.claude (y): cfg2's history is cfg1's
+    assert!(
+        out.stdout
+            .contains(&format!("host {machine}: 4 session(s)")),
+        "{}{}",
+        out.stdout,
+        out.stderr
+    );
+    let folder = format!("unassigned/{machine}/{}", enc(&talk));
+    assert!(
+        t.pushed(&format!("{folder}/claude-x.jsonl"))
+            .unwrap()
+            .contains("design")
+    );
+    assert!(
+        t.pushed(&format!("{folder}/claude-x/subagents/agent-q.jsonl"))
+            .is_some()
+    );
+    assert!(
+        t.pushed(&format!("{id}/claude-y.jsonl"))
+            .unwrap()
+            .contains("in the stew")
+    );
+    let tree = w.git(&w.transcripts, &["ls-tree", "-r", "--name-only", "main"]);
+    assert_eq!(tree.matches("claude-y.jsonl").count(), 1, "{tree}");
+    assert!(
+        !tree.contains("claude-z") && !tree.contains("tool-results"),
+        "{tree}"
+    );
+    assert_eq!(
+        listing(&c1),
+        before,
+        "the host pass wrote into a config dir"
+    );
+
+    // unchanged: nothing written again
+    let out = w.ok(&["export"]);
+    assert!(
+        out.stdout
+            .contains(&format!("host {machine}: 4 session(s), 0 file(s) written")),
+        "{}",
+        out.stdout
+    );
 }

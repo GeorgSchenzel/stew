@@ -25,6 +25,17 @@ pub struct Config {
     pub model: Option<String>,
     /// Where stews are placed, by name. None: `desktop` (bento) and `desktop-host` (host).
     pub sites: Option<BTreeMap<String, Site>>,
+    /// The host's own sessions for the export (off when absent).
+    pub host_sessions: Option<HostSessions>,
+}
+
+/// `host_sessions:`: the host's agent sessions the export reads besides the sites'.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostSessions {
+    /// claude config dirs (`~/.claude`, …): each one's `projects/` is read.
+    #[serde(default)]
+    pub claude: Vec<String>,
 }
 
 /// A site: a driver and its settings.
@@ -137,5 +148,9 @@ mod tests {
         assert!(serde_yaml::from_str::<Config>("sites: {a: {driver: nono}}").is_err());
         assert!(serde_yaml::from_str::<Config>("sites: {a: {driver: host, rot: /x}}").is_err());
         assert!(serde_yaml::from_str::<Config>("sites: {a: {driver: bento, via: ssh}}").is_err());
+        let c: Config = serde_yaml::from_str("host_sessions: {claude: [~/.claude]}").unwrap();
+        assert_eq!(c.host_sessions.unwrap().claude, ["~/.claude"]);
+        assert!(Config::default().host_sessions.is_none());
+        assert!(serde_yaml::from_str::<Config>("host_sessions: {opencode: [x]}").is_err());
     }
 }
