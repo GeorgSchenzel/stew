@@ -1,5 +1,5 @@
-//! The bento driver, against bento's cells (`CELLS.md`, on top of `contracts.md` v2): a site
-//! is one box, each stew a cell of it named by the stew's id, its root `/workspace/<id>`.
+//! The bento driver, against bento's cells (its CLI as bento's README has it): a site is
+//! one box, each stew a cell of it named by the stew's id, its root `/workspace/<id>`.
 //!
 //! The box itself is made by hand (`bento create <box>`: its data disk's size is fixed
 //! then); a stopped one is booted by `cell create`, `start` and an `exec` without
@@ -21,7 +21,7 @@ pub const WORKSPACE: &str = "/workspace";
 /// box's `/var/run` tmpfs, so it is fresh at every boot.
 pub const HC_RUNTIME_DIR: &str = "/var/run/hc";
 
-// bento's exit codes (contracts.md, Exit codes; CELLS.md)
+// bento's exit codes (its README)
 const NO_SUCH: i32 = 121;
 const NOT_RUNNING: i32 = 122;
 const EXISTS: i32 = 123;

@@ -151,7 +151,7 @@ mod tests {
     fn own_skills_and_the_repos() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("skills");
-        // what an older stew left: a workflow skill and a stray file
+        // what an earlier assembly left: a skill since gone and a stray file
         fs::create_dir_all(dir.join("notes")).unwrap();
         fs::write(dir.join("notes/SKILL.md"), "n").unwrap();
         fs::write(dir.join("stray"), "x").unwrap();

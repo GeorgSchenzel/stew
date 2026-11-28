@@ -1,6 +1,5 @@
 # herdr-core (hc), the agent runtime: the static release build (linux builds are
-# static-pie, nothing to patch). Hashes from releases.herdr.dev/core/<version>/manifest.json,
-# the same as bento's tools flake (bento@exp/agent tools/flake.nix).
+# static-pie, nothing to patch). Hashes from releases.herdr.dev/core/<version>/manifest.json.
 {
   lib,
   stdenvNoCC,
