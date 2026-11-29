@@ -45,7 +45,7 @@ from: brisk-otter        # the stew it was made from
   and committing.
 - A **deleted** stew is only hidden: it is on no board and in no warning, `stew status
   <id>` still shows it, and its branch stays. `stew set <id> state=backlog` brings it back.
-  A placed stew is taken down before it is deleted.
+  A placed stew is taken down before it is deleted; `stew up` refuses a deleted one.
 
 ### `LOG.md`
 

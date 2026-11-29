@@ -285,6 +285,11 @@ impl Hub {
             .into_iter()
             .find(|b| b.id == id)
             .ok_or_else(|| fail!("no stew {id} (no branch stew/{id})"))?;
+        if branch.meta()?.state == "deleted" {
+            return Err(Error::Refused(format!(
+                "stew {id} is deleted: set its state back first: stew set {id} state=backlog"
+            )));
+        }
         let lock = branch.lock()?;
         let clones = clones_from(id, &lock, &mut warnings)?;
         let notes_remote = normalize(config.artifacts(&self.paths)?)?;
@@ -565,8 +570,9 @@ impl Hub {
     /// `stew set <id> <key>=<value>`; `state` is the only key. The state is written on its
     /// `stew.yaml`'s own line (the rest of the file as it was). Not placed: a commit on its
     /// branch through the mirror. Placed: a commit in its `notes/`, pushed from there
-    /// (`scripts/set.sh`), so the clone and the remote never part; `deleted` only once it is
-    /// taken down.
+    /// (`scripts/set.sh`), so the clone and the remote never part, unless `notes/` was ahead
+    /// of its remote already (the push would carry those too: the commit stays, a warning
+    /// says so); `deleted` only once it is taken down.
     pub fn set(&self, config: &Config, id: &str, key: &str, value: &str) -> Result<Reply> {
         id::check(id)?;
         if key != "state" {
@@ -627,11 +633,17 @@ impl Hub {
             .split_once('\n')
             .ok_or_else(|| fail!("setting stew {id}'s state: notes/ said nothing"))?;
         let new = notes::with_state(yaml, value)?;
+        let mut warnings = Vec::new();
         if new != yaml {
             progress(&format!("{id}: committing state {value} in its notes/"));
-            run(&["write", id, head, &message], Some(new.as_bytes()))?;
+            let out = run(&["write", id, head, &message], Some(new.as_bytes()))?;
+            warnings.extend(
+                out.lines()
+                    .filter_map(|l| l.strip_prefix("W "))
+                    .map(String::from),
+            );
         }
-        Ok(Reply::Done { warnings: vec![] })
+        Ok(Reply::Done { warnings })
     }
 
     /// A repo argument as a remote: a URL as it is (its https form), or a name (`name`, or

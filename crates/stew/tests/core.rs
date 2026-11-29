@@ -653,8 +653,9 @@ fn repo_drop() {
 /// `stew set <id> state=…` changes the `state:` line alone. Not placed: a commit on its
 /// branch through the hub's mirror. Placed: a commit in its notes/, pushed from there, with
 /// no hook and no other file; refused on a changed stew.yaml or a push that does not go
-/// (notes/ as it was). A deleted stew is not on the board, says nothing, is shown by its id,
-/// and comes back with another state; while placed it can't be deleted.
+/// (notes/ as it was), left unpushed when notes/ was ahead already. A deleted stew is not
+/// on the board, says nothing, is shown by its id, comes back with another state and is not
+/// placed before; while placed it can't be deleted.
 #[test]
 fn set_the_state() {
     let w = World::new("");
@@ -718,6 +719,16 @@ fn set_the_state() {
     assert!(common::stews(&v).iter().all(|s| s["id"] != later.as_str()));
     let full = w.ok(&["status", &later]).stdout;
     assert!(full.contains("state    deleted\n"), "{full}");
+    let r = w.stew(&["up", &later]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(
+        r.stderr.contains(&format!(
+            "set its state back first: stew set {later} state=backlog"
+        )),
+        "{}",
+        r.stderr
+    );
+    assert!(!w.root(&later).exists());
     w.ok(&["set", &later, "state=backlog"]);
     let r = w.ok(&["status"]);
     assert!(
@@ -778,6 +789,27 @@ fn set_the_state() {
     );
     fs::remove_file(&hook).unwrap();
 
+    // notes/ ahead of its remote: committed there, not pushed (nothing else goes along)
+    w.sh(&notes, "git commit -q --allow-empty -m mine");
+    let remote = w.git(&w.notes, &["rev-parse", &format!("stew/{id}")]);
+    let r = w.ok(&["set", &id, "state=active"]);
+    assert!(
+        r.stderr.contains(&format!(
+            "committed in notes/, not pushed: notes/ is 2 commits ahead (stew push {id})"
+        )),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(
+        w.git(&w.notes, &["rev-parse", &format!("stew/{id}")]),
+        remote
+    );
+    assert_eq!(
+        w.git(&notes, &["log", "-2", "--format=%s"]),
+        "stew: state active\nmine"
+    );
+    w.sh(&notes, "git push -q");
+
     // deleted while placed: refused
     let r = w.stew(&["set", &id, "state=deleted"]);
     assert_eq!(r.code, 2, "{}", r.stderr);
@@ -785,7 +817,7 @@ fn set_the_state() {
     assert!(
         w.file(&id, "stew.yaml")
             .unwrap()
-            .starts_with("state: backlog\n")
+            .starts_with("state: active\n")
     );
 }
 
