@@ -3,8 +3,7 @@
 Stews: pieces of work for coding agents. A stew is the branch `stew/<id>` of one notes
 repo; it is placed on a site (a cell of a bento box, or plain dirs on the host) or on none,
 and can always be rebuilt from its branch. It is placed on the site that has a place of its
-id (a cell, a dir): the hub asks the sites, it keeps no record. The design is in the plan (`PLAN.md` of the
-`stews-in-one-sandbox` forest, sections The stew, Agents and herdr).
+id (a cell, a dir): the hub asks the sites, it keeps no record.
 
 ## A stew
 The id is two random words (`brisk-otter`), from a list built in; it never changes. Its
@@ -48,9 +47,9 @@ a push that fails refuses `down`). A partial commit (`git commit <paths>`) leave
 to the next whole one; a lock the hook left staged is no finding of the pushed check.
 
 ## Commands
-The same binary on the host and in a stew (on a terminal it prints the hub's steps as it goes). In a stew it talks to `STEW_HUB`
-(`unix:<socket>`; in a box the hub's socket for its site's boxes, which takes only a short
-list, see The hub) and knows its stew from its `notes/` branch.
+The same binary on the host and in a stew (on a terminal it prints the hub's steps as it
+goes). In a stew it talks to `STEW_HUB` (a socket's path; in a box the hub's socket for its
+site's boxes, which takes only a short list, see The hub) and knows its stew from its `notes/` branch.
 
 | Command | What |
 |---|---|
@@ -62,7 +61,7 @@ list, see The hub) and knows its stew from its `notes/` branch.
 | `agent <id> [--agent a] [--model m] "<task>"` | an agent in a placed stew, a tab of its herdr space |
 | `status [<id>] [--json]` | the board (by state; placement, blocked, summary, repos, last log line), or one stew in full (its log; while it is up, the TCP ports something listens on in it, each with its URL). `--json` is the board as the hub computes it for every view: `groups` (`active`, `backlog`, `done`, then any other state by name), each with its `stews` by their last commit, a stew with `busy` while a command works on it |
 | `repo ls` | the repos stews have used, from their locks |
-| `exec <id> [--no-start] [-t] -- cmd…`, `enter <id>`, `attach <id>/<name>` | run in a placed stew; an agent's terminal |
+| `exec <id> [--no-start] [-t] -- cmd…`, `enter <id>` | run in a placed stew; a shell in it (an agent's terminal: `hc attach <id>/<name>`) |
 | `export [--push]` | every site's sessions to the transcripts repo (hourly) |
 | `hook` | what the notes hook runs (git calls it) |
 | `daemon [--socket p] [--box-socket site=q]…` | the hub (on `q` too, for the boxes of `site`; none given: no box socket) |
@@ -94,8 +93,7 @@ and the transcripts checkout (`~/.local/share/stew/transcripts`), both rebuildab
 their remotes. Where a stew is placed, the sites say (`bento cell ls`, which lists a
 stopped box's cells too, as `down`; a host site's dirs), asked each time: a site that
 can't be asked is a warning in `status`, and `new` and `up` of a stew no site lists refuse
-naming it (it could be there); an id two sites list is an error naming both. An older
-hub's `~/.local/state/stew/state.json` is ignored (and left there).
+naming it (it could be there); an id two sites list is an error naming both.
 
 - `src/ops.rs`: new, up, down, add, agent, export; `src/status.rs`: status (the board: its
   groups, order and what is busy, for the CLI and the panel alike) and repos;
@@ -141,8 +139,8 @@ hub's `~/.local/state/stew/state.json` is ignored (and left there).
 `~/.config/stew/config.yaml`: `artifacts:` (the notes repo), `transcripts:`,
 `site:` (the default), `agent:`, `model:`, `sites:` (default `desktop: {driver: bento}`
 and `desktop-host: {driver: host}`), e.g. `{driver: bento, box: stews}`,
-`{driver: host, root: ~/projects/stews}`. Unknown keys are ignored (an older config's
-`skills:` too).
+`{driver: host, root: ~/projects/stews}`. Unknown keys are ignored at the top level and
+errors inside `sites:` and `host_sessions:`.
 
 `host_sessions: {claude: [~/.claude, ~/.claude-2]}` (off when absent) adds a host pass to
 `stew export` (hourly): every claude config dir listed has its `projects/` read (each real

@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn parses() {
         let c: Config = serde_yaml::from_str(
-            "artifacts: git@gitlab.com:a/notes.git\nsite: desktop\nextra: 1\nskills: x\n",
+            "artifacts: git@gitlab.com:a/notes.git\nsite: desktop\nextra: 1\n",
         )
         .unwrap();
         assert_eq!(c.artifacts.as_deref(), Some("git@gitlab.com:a/notes.git"));
@@ -145,7 +145,6 @@ mod tests {
         assert!(c.site(Some("desktop")).is_err());
         assert!(serde_yaml::from_str::<Config>("sites: {a: {driver: nono}}").is_err());
         assert!(serde_yaml::from_str::<Config>("sites: {a: {driver: host, rot: /x}}").is_err());
-        assert!(serde_yaml::from_str::<Config>("sites: {a: {driver: bento, via: ssh}}").is_err());
         let c: Config = serde_yaml::from_str("host_sessions: {claude: [~/.claude]}").unwrap();
         assert_eq!(c.host_sessions.unwrap().claude, ["~/.claude"]);
         assert!(Config::default().host_sessions.is_none());

@@ -130,8 +130,6 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         tty: bool,
     },
-    /// Where an agent's live terminal is attached from (the client runs it).
-    Attach { agent: String },
     /// Exports every session on every site to the transcripts repo; commits daily, or at
     /// once with `push`.
     Export {
@@ -141,7 +139,7 @@ pub enum Call {
 }
 
 /// What a box may ask, on its site's socket: `Call` without what is the host's (`down`,
-/// `export`, `where`, `attach`, any `site`, any `force`). The site is the socket's, so there is
+/// `export`, `where`, any `site`, any `force`). The site is the socket's, so there is
 /// no field for one; a request with anything else in it does not parse.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "call", rename_all = "snake_case", deny_unknown_fields)]
@@ -193,7 +191,7 @@ pub enum BoxCall {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum Reply {
-    /// `new` and `up`: the stew exists (with `--start`, its agent runs at `agent`).
+    /// `new`: the stew exists (with `--start`, its agent runs at `agent`).
     Created {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -224,7 +222,7 @@ pub enum Reply {
     Done {
         warnings: Vec<String>,
     },
-    /// Run this (for `exec`/`enter`/`attach`): argv, in `cwd` when set, with `env` added.
+    /// Run this (for `exec`/`enter`): argv, in `cwd` when set, with `env` added.
     Launch {
         argv: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -367,16 +365,6 @@ pub fn recv<T: DeserializeOwned>(r: &mut impl BufRead) -> io::Result<Option<T>> 
         ));
     }
     Ok(Some(serde_json::from_str(&line)?))
-}
-
-/// `STEW_HUB` as a socket path: `unix:<path>` (the only form so far).
-pub fn hub_socket(hub: &str) -> Result<std::path::PathBuf, String> {
-    match hub.strip_prefix("unix:") {
-        Some(p) if p.starts_with('/') => Ok(p.into()),
-        _ => Err(format!(
-            "STEW_HUB '{hub}' is not unix:<absolute socket path>"
-        )),
-    }
 }
 
 /// Sends `req` to the daemon at `socket` and returns its reply, handing each

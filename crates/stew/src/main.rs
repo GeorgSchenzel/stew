@@ -81,8 +81,6 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// An agent's live terminal (`<id>/<name>`, or a name only one stew has); ctrl+\ leaves it
-    Attach { agent: String },
     /// A shell in a placed stew
     Enter { id: String },
     /// Run a command in a placed stew, in its root, with stdin
@@ -294,7 +292,6 @@ fn run(cli: Cli) -> Result<u8> {
             }
             Ok(0)
         }
-        Cmd::Attach { agent } => launch(&paths, Call::Attach { agent }),
         Cmd::Enter { id } => launch(
             &paths,
             Call::Where {
@@ -345,7 +342,7 @@ fn unexpected(r: Reply) -> Result<u8> {
 
 fn done(reply: Reply) -> Result<u8> {
     match reply {
-        Reply::Done { warnings } | Reply::Created { warnings, .. } => {
+        Reply::Done { warnings } => {
             warn(&warnings);
             Ok(0)
         }
@@ -413,11 +410,11 @@ fn own_stew() -> Option<String> {
     stew::id::check(id).ok().map(|_| id.to_string())
 }
 
-/// The hub's socket: `STEW_HUB` (in a stew: the box channel, or the host hub's), else the
-/// hub on this host.
+/// The hub's socket: `STEW_HUB`, its path (in a stew: the box channel, or the host hub's),
+/// else the hub on this host.
 fn socket(paths: &Paths) -> Result<PathBuf> {
     match std::env::var("STEW_HUB") {
-        Ok(hub) if !hub.is_empty() => stew::proto::hub_socket(&hub).map_err(Error::Fail),
+        Ok(hub) if !hub.is_empty() => Ok(hub.into()),
         _ => Ok(paths.socket()),
     }
 }

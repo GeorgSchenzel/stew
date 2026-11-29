@@ -155,8 +155,8 @@ fn the_board() {
 }
 
 /// Where a stew is placed is what the sites list, one `cell ls` for a bento site: `up`, or
-/// `down` while its box is stopped. A place named like a stew without a branch is said once;
-/// an old state file is ignored. A site that can't be asked places nothing (status warns,
+/// `down` while its box is stopped. A place named like a stew without a branch is said once.
+/// A site that can't be asked places nothing (status warns,
 /// `new` and `up` refuse naming it); a stew listed by two sites is an error naming both.
 #[test]
 fn placement_is_what_the_sites_say() {
@@ -181,11 +181,6 @@ fn placement_is_what_the_sites_say() {
     w.path.push(bin.clone());
     branch(&w, "up-one", "state: active\n", None, 0);
     branch(&w, "gone-two", "state: backlog\n", None, 0);
-    // what an older hub recorded: not read, not removed
-    let old = w.env.write(
-        ".local/state/stew/state.json",
-        "{\"stews\": {\"gone-two\": {\"site\": \"b\"}}}",
-    );
     w.start();
     let r = w.ok(&["status", "--json"]);
     let v: Value = serde_json::from_str(&r.stdout).unwrap();
@@ -198,7 +193,6 @@ fn placement_is_what_the_sites_say() {
         |r: &common::Run, what: &str| r.stderr.lines().filter(|l| l.contains(what)).count();
     assert_eq!(warned(&r, "lost-cat looks like a stew"), 1, "{}", r.stderr);
     assert_eq!(warned(&r, "scratch"), 0, "{}", r.stderr);
-    assert!(old.is_file());
 
     // a stopped box still lists its cells
     bento(&cells("down"), 0);

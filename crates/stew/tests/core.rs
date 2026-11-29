@@ -1,6 +1,6 @@
 //! The core on the host driver against scratch remotes: `new` (placed and backlog), the lock
-//! hook, `up`/`down` and back, `down` refusing unpushed work, `repo add` and `repo drop`, the protocol
-//! version, and what the boxes' socket refuses. The hub's hc core is not running here: connecting a stew is a warning.
+//! hook, `up`/`down` and back, `down` refusing unpushed work, `repo add` and `repo drop`, and a box
+//! socket of a host site. The hub's hc core is not running here: connecting a stew is a warning.
 
 mod common;
 
@@ -8,7 +8,6 @@ use std::fs;
 use std::path::Path;
 
 use common::World;
-use stew::proto::{Call, ErrorKind, Reply, Request};
 
 fn today() -> String {
     let out = std::process::Command::new("date")
@@ -88,7 +87,6 @@ fn new_placed_and_backlog() {
     let r = w.stew_in(
         &["new", "--backlog", "--brief", brief.to_str().unwrap()],
         &root.join("a"),
-        None,
     );
     assert_eq!(r.code, 0, "{}", r.stderr);
     let child = r.stdout.trim();
@@ -402,11 +400,7 @@ fn add_by_url_and_name() {
     assert!(r.stderr.contains("give its URL"), "{}", r.stderr);
     // in the stew: its own, by URL
     let b = w.env.remote("b", &["main"], "main");
-    let r = w.stew_in(
-        &["repo", "add", b.to_str().unwrap()],
-        &root.join("notes"),
-        None,
-    );
+    let r = w.stew_in(&["repo", "add", b.to_str().unwrap()], &root.join("notes"));
     assert_eq!(r.code, 0, "{}", r.stderr);
     assert!(root.join("b/README").is_file());
     // a dir taken, a stew not placed
@@ -415,39 +409,6 @@ fn add_by_url_and_name() {
     // outside any stew, no id: which stew?
     let r = w.stew(&["repo", "add", "a"]);
     assert!(r.stderr.contains("which stew"), "{}", r.stderr);
-}
-
-/// A request of another protocol version is refused, saying to rebuild.
-#[test]
-fn other_protocol_versions_are_refused() {
-    let w = World::new("");
-    use std::io::{BufRead, BufReader, Write};
-    let conn = std::os::unix::net::UnixStream::connect(&w.socket).unwrap();
-    (&conn)
-        .write_all(b"{\"version\":6,\"call\":\"status\"}\n")
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(&conn).read_line(&mut line).unwrap();
-    let reply: Reply = serde_json::from_str(&line).unwrap();
-    match reply {
-        Reply::Error { kind, message } => {
-            assert_eq!(kind, ErrorKind::Refused);
-            assert!(message.contains("rebuild"), "{message}");
-        }
-        r => panic!("not refused: {r:?}"),
-    }
-    // this build's own: answered
-    let req = Request::new(Call::Down {
-        id: "no-such".into(),
-        force: false,
-    });
-    match stew::proto::call_with(&w.socket, &req, |_| {}).unwrap() {
-        Reply::Error { kind, message } => {
-            assert_eq!(kind, ErrorKind::Fail);
-            assert!(message.contains("not placed"), "{message}");
-        }
-        r => panic!("{r:?}"),
-    }
 }
 
 /// A box socket whose site is no box takes nothing (what a site of boxes takes:
@@ -591,7 +552,7 @@ fn repo_drop() {
 
     // unpushed work in it: refused, the clone stays; --force drops it; in the stew, its own
     w.sh(&root, "cd a && echo x > x && git add x && git commit -qm x");
-    let r = w.stew_in(&["repo", "drop", "a"], &root.join("notes"), None);
+    let r = w.stew_in(&["repo", "drop", "a"], &root.join("notes"));
     assert_eq!(r.code, 2, "{}", r.stderr);
     assert!(
         r.stderr
@@ -603,7 +564,7 @@ fn repo_drop() {
     // what is not a clone of it
     assert_ne!(w.stew(&["repo", "drop", &id, "nothing"]).code, 0);
     assert_ne!(w.stew(&["repo", "drop", &id, "notes"]).code, 0);
-    let r = w.stew_in(&["repo", "drop", "--force", "a"], &root.join("notes"), None);
+    let r = w.stew_in(&["repo", "drop", "--force", "a"], &root.join("notes"));
     assert_eq!(r.code, 0, "{}", r.stderr);
     assert!(!root.join("a").exists());
     w.sh(&notes, "git commit -q --allow-empty -m lock && git push -q");

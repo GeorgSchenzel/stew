@@ -5,7 +5,6 @@
 //! host's and the one of site `b`'s boxes), and the CLI as its client. Nothing of the user's (config, hc cores) is touched.
 
 use std::fs;
-use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -279,32 +278,25 @@ impl World {
         .unwrap()
     }
 
-    pub fn stew_in(&self, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Run {
-        self.stew_on(&self.socket, args, cwd, stdin)
+    pub fn stew_in(&self, args: &[&str], cwd: &Path) -> Run {
+        self.stew_on(&self.socket, args, cwd)
     }
 
     /// `stew` in `cwd` as a process in a box of `box_site` runs it: on that site's socket.
     pub fn stew_box(&self, args: &[&str], cwd: &Path) -> Run {
-        self.stew_on(&self.box_socket, args, cwd, None)
+        self.stew_on(&self.box_socket, args, cwd)
     }
 
-    fn stew_on(&self, socket: &Path, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Run {
+    fn stew_on(&self, socket: &Path, args: &[&str], cwd: &Path) -> Run {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_stew"));
         cmd.args(args)
             .current_dir(cwd)
-            .stdin(Stdio::piped())
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         self.env.envs(&mut cmd);
-        cmd.env("STEW_HUB", format!("unix:{}", socket.display()));
-        let mut child = cmd.spawn().unwrap();
-        {
-            let mut i = child.stdin.take().unwrap();
-            if let Some(data) = stdin {
-                i.write_all(data).unwrap();
-            }
-        }
-        let out = child.wait_with_output().unwrap();
+        cmd.env("STEW_HUB", socket);
+        let out = cmd.output().unwrap();
         Run {
             code: out.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -313,7 +305,7 @@ impl World {
     }
 
     pub fn stew(&self, args: &[&str]) -> Run {
-        self.stew_in(args, &self.env.base, None)
+        self.stew_in(args, &self.env.base)
     }
 
     pub fn ok(&self, args: &[&str]) -> Run {

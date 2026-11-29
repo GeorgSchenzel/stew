@@ -207,7 +207,6 @@ impl Hub {
             } => self.agent(config, &id, agent.as_deref(), model.as_deref(), &task),
             Call::Status { id } => self.status(config, id.as_deref()),
             Call::RepoLs => self.repos(config),
-            Call::Attach { agent } => self.attach(config, &agent),
             Call::Where {
                 id,
                 argv,

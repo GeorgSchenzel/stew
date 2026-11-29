@@ -75,9 +75,9 @@ impl Output {
 }
 
 pub trait Driver: Send + Sync {
-    /// Makes the stew's place (bento: a cell, booting the box): true, or false when it is
-    /// there already (it is then placed, not to be made again).
-    fn create(&self, id: &str) -> Result<bool>;
+    /// Makes the stew's place (bento: a cell, booting the box). One that is there already is
+    /// a placed stew: an error.
+    fn create(&self, id: &str) -> Result<()>;
     /// Starts it (bento: boots the box) and makes sure it is there. Warnings.
     fn start(&self, id: &str) -> Result<Vec<String>>;
     /// Stops what runs in it, its own hc core and the agents' terminals with it; the place

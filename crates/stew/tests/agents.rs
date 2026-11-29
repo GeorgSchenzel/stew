@@ -135,7 +135,7 @@ fn setup() -> T {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     w.env.envs(&mut cmd);
-    cmd.env("STEW_HUB", format!("unix:{}", w.socket.display()))
+    cmd.env("STEW_HUB", &w.socket)
         .env("STANDIN_LOG", &log)
         .env("PATH", w.path_var());
     let core = Kid(cmd.spawn().unwrap());

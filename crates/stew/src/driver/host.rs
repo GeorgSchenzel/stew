@@ -43,21 +43,20 @@ impl Host {
 
     fn env(&self, id: &str) -> Vec<(String, String)> {
         vec![
-            ("STEW_HUB".into(), format!("unix:{}", self.hub.display())),
+            ("STEW_HUB".into(), self.hub.to_string_lossy().into_owned()),
             ("HC_SESSION".into(), hc_session(id)),
         ]
     }
 }
 
 impl Driver for Host {
-    fn create(&self, id: &str) -> Result<bool> {
+    fn create(&self, id: &str) -> Result<()> {
         let root = self.root_dir(id)?;
         fs::create_dir_all(&self.dir).map_err(|e| fail!("{}: {e}", self.dir.display()))?;
         match fs::create_dir(&root) {
-            Ok(()) => Ok(true),
+            Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                self.existing_root(id)?;
-                Ok(false)
+                Err(fail!("{} is there already", root.display()))
             }
             Err(e) => Err(fail!("cannot create {}: {e}", root.display())),
         }
@@ -225,10 +224,10 @@ mod tests {
                 .is_none()
         );
         assert!(h.exec(id, &["true".into()], None, false, None).is_err());
-        assert!(h.create(id).unwrap());
+        h.create(id).unwrap();
         let root = h.root(id).unwrap();
         assert!(root.ends_with("stews/brisk-otter"));
-        assert!(!h.create(id).unwrap(), "there already");
+        assert!(h.create(id).is_err(), "there already");
         assert_eq!(h.stews().unwrap()[id], "up");
 
         let sh = |s: &str| vec!["sh".to_string(), "-c".into(), s.into()];
@@ -244,7 +243,7 @@ mod tests {
         assert!(out.ok());
         assert_eq!(
             out.stdout(),
-            format!("{root}\nunix:/run/hub.sock stew-brisk-otter\nin")
+            format!("{root}\n/run/hub.sock stew-brisk-otter\nin")
         );
         let out = h.exec_site(&sh("pwd"), None, true, None).unwrap().unwrap();
         assert_eq!(out.stdout(), format!("{}\n", h.base()));

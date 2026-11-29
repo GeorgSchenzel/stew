@@ -125,7 +125,7 @@ pub fn parse_ports(json: &str) -> Result<Vec<Port>> {
 }
 
 impl Driver for Bento {
-    fn create(&self, id: &str) -> Result<bool> {
+    fn create(&self, id: &str) -> Result<()> {
         id::check(id)?;
         let mut args = vec![
             "cell".to_string(),
@@ -139,8 +139,8 @@ impl Driver for Bento {
         }
         let (code, _, err) = self.bento(&args, None)?;
         match code {
-            0 => Ok(true),
-            EXISTS => Ok(false),
+            0 => Ok(()),
+            EXISTS => Err(fail!("box {} has a cell {id} already", self.box_name)),
             NO_SUCH => Err(self.no_box()),
             _ => Err(fail!(
                 "bento cell create {} {id}: {} (exit {code})",
@@ -496,7 +496,7 @@ exit "$(cat "$d/$k.code" 2>/dev/null || echo 0)"
         let b = f.bento();
 
         // create: a cell of the site's box with its own hc session
-        assert!(b.create(ID).unwrap());
+        b.create(ID).unwrap();
         assert_eq!(
             f.calls(),
             [format!(
@@ -504,7 +504,7 @@ exit "$(cat "$d/$k.code" 2>/dev/null || echo 0)"
             )]
         );
         f.answer("cell-create", 123, "", "bento: cell exists\n");
-        assert!(!b.create(ID).unwrap(), "there already");
+        assert!(b.create(ID).is_err(), "there already");
         // no box: stew doesn't make one, it says how
         f.answer("cell-create", 121, "", "bento: no such box dev\n");
         let e = b.create(ID).unwrap_err().to_string();

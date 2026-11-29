@@ -1,5 +1,5 @@
 //! The agent runtime, hc: what stew itself does with agents at the hub (connect a stew,
-//! start an agent, list them with their status, attach). The hub's core is hc's default
+//! start an agent, list them with their status). The hub's core is hc's default
 //! session (`stew-hc.service`, or whoever started it first: herdr-app, a plain `hc`), which
 //! adds each placed stew as a machine reached through `stew exec <id> --no-start -- sh -c`,
 //! so a stopped box stays stopped (hc's reconnect loop never starts one). Each stew has a core
@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::driver::{Launch, run_command};
+use crate::driver::run_command;
 use crate::error::{Result, fail};
 use crate::proto::AgentInfo;
 
@@ -334,22 +334,6 @@ impl Hc {
             });
         }
         Ok(by)
-    }
-
-    /// The command line that attaches a client's terminal to `address`: `env -u …`, as the
-    /// client runs it with its own environment, whose hc variables must not pick another
-    /// core.
-    pub fn attach(&self, address: &str) -> Launch {
-        let mut argv = vec!["env".to_string()];
-        for var in HC_VARS {
-            argv.extend(["-u".into(), var.into()]);
-        }
-        argv.extend(["hc".into(), "attach".into(), address.into()]);
-        Launch {
-            argv,
-            cwd: None,
-            env: vec![],
-        }
     }
 }
 

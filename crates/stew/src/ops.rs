@@ -1,5 +1,5 @@
-//! The hub's commands on stews: new, up, down, add, agent, export, and where `exec`, `enter`
-//! and `attach` run. A stew is placed on the site that lists a place of its id (bento: a
+//! The hub's commands on stews: new, up, down, add, agent, export, and where `exec` and
+//! `enter` run. A stew is placed on the site that lists a place of its id (bento: a
 //! cell, host: a dir); the hub keeps no record of it, it asks the sites. The daemon reaches
 //! a placed stew only through its site's driver; all git in clones and `notes/` runs where
 //! the stew lives, through `exec` (`inspect`).
@@ -272,11 +272,7 @@ impl Hub {
             progress(&format!("{id}: starting it on {on}"));
             warnings.extend(driver.start(id)?);
             connect(driver.as_ref(), id, &mut warnings);
-            return Ok(Reply::Created {
-                id: id.to_string(),
-                agent: None,
-                warnings,
-            });
+            return Ok(Reply::Done { warnings });
         }
         // on no site that answered: placed nowhere only if every site did
         sites.all_answered(&format!("placing stew {id}"))?;
@@ -297,16 +293,12 @@ impl Hub {
             &clones,
             &mut warnings,
         )?;
-        Ok(Reply::Created {
-            id: id.to_string(),
-            agent: None,
-            warnings,
-        })
+        Ok(Reply::Done { warnings })
     }
 
     /// Makes the stew's place on the site, clones `notes/` (with the lock hook) and the
     /// repos, and connects it to the runtime (a failure to connect is a warning). A place
-    /// that is there already is a placed stew: refused. A failure to clone takes the place
+    /// that is there already is a placed stew: the driver refuses. A failure to clone takes the place
     /// off the site again. The caller holds the stew busy and found it on no site.
     fn place(
         &self,
@@ -318,9 +310,7 @@ impl Hub {
         warnings: &mut Vec<String>,
     ) -> Result<()> {
         progress(&format!("{id}: placing it on {site}"));
-        if !driver.create(id)? {
-            return Err(fail!("stew {id} is on {site} already"));
-        }
+        driver.create(id)?;
         let cloned = (|| -> Result<()> {
             let mut args = vec![notes_remote.to_string(), id.to_string()];
             for c in clones {
@@ -624,35 +614,6 @@ impl Hub {
         Ok(Reply::Started { address, warnings })
     }
 
-    /// Where `stew attach` runs: an agent's address (`<id>/<name>`), or a name that only
-    /// one placed stew's agents have.
-    pub fn attach(&self, config: &Config, agent: &str) -> Result<Reply> {
-        let ids = self.sites(config).ids();
-        let all = Hc.agents()?;
-        let found: Vec<_> = ids
-            .iter()
-            .flat_map(|i| all.get(i).into_iter().flatten())
-            .filter(|a| {
-                a.address == agent
-                    || (!agent.contains('/')
-                        && a.address.rsplit_once('/').map(|(_, n)| n) == Some(agent))
-            })
-            .collect();
-        match found.as_slice() {
-            [one] => Ok(launch_reply(Hc.attach(&one.address))),
-            [] => Err(fail!(
-                "no agent {agent} in a placed stew (`stew status` lists them)"
-            )),
-            many => Err(fail!(
-                "{agent} is in several stews: {}",
-                many.iter()
-                    .map(|a| a.address.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )),
-        }
-    }
-
     /// Where `argv` (empty: a shell) runs in a placed stew; the client runs it.
     pub fn launch(
         &self,
@@ -733,15 +694,6 @@ impl Sites {
                 Ok(None)
             }
         }
-    }
-
-    /// Every name the sites that answered list.
-    pub fn ids(&self) -> Vec<String> {
-        self.0
-            .iter()
-            .filter_map(|(_, listed)| listed.as_ref().ok())
-            .flat_map(|l| l.keys().cloned())
-            .collect()
     }
 }
 
