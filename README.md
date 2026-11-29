@@ -151,6 +151,34 @@ host goes into the transcripts repo**: one that ran in a host site's stew under 
 `unassigned/<host name>/<project dir>/`. opencode has no host pass. A problem in it is a
 warning, never a refusal of `down`.
 
+## Install
+With home-manager:
+
+```nix
+# flake.nix
+inputs.stew.url = "github:GeorgSchenzel/stew";
+# home-manager
+imports = [ inputs.stew.homeManagerModules.default ];
+services.stew.enable = true;
+services.stew.bento.enable = true;   # with bento's module imported: boxes reach the hub
+```
+
+The module does not write `~/.config/stew/config.yaml`: write it yourself (Config, above);
+at least `artifacts:` and `transcripts:`. On the login shell's PATH the hub needs git,
+ssh and, for box sites, bento; for host stews also the agents. The options are under Nix,
+below.
+
+What must outlive a reboot (with impermanence: persist it):
+
+- `~/.local/share/stew`: the notes mirror and the transcripts checkout. Both come from
+  their remotes, but an export that could not be pushed waits in the checkout.
+- `~/.config/stew/config.yaml`, unless your own config generates it.
+- The dirs of the host sites (default `~/projects/stews`): host stews' work is there.
+- What `host_sessions:` reads (`~/.claude/projects`, …), until the hourly export has it.
+- Box sites keep everything in bento's home; see bento's README.
+
+Not needed: `~/.local/state/stew` (the two sockets; systemd makes them).
+
 ## Nix
 `homeManagerModules.default` (`services.stew.enable`): the package, hc, and the units
 (`nix/units.nix`): `stew.socket` (`%S/stew/stew.sock`, named `host`), `stew-box.socket`
