@@ -1,5 +1,6 @@
 //! A bento site against a stand-in bento whose cells are dirs: `new` makes a cell and
-//! clones in it, status asks the site once, a box's `new` lands on its own site, `down` checks as in a box (no local path
+//! clones in it, status asks the site once, what a box asks is on its socket's site and
+//! never what is the host's to ask, `down` checks as in a box (no local path
 //! survives) and removes the cell, a stopped box's cells are still placed (`down`), the
 //! export runs outside every cell and never boots the box.
 
@@ -102,7 +103,7 @@ fn a_box_site() {
     assert_eq!(v["stews"][0]["live"], "up");
     assert_eq!(calls().matches("cell ls").count(), 1);
 
-    // from inside the box, on the boxes' socket: `new` places on the box's own site
+    // from inside the box, on its site's socket: `new` places on that site
     let r = w.stew_box(&["new", "--title", "sub"], &cell);
     assert_eq!(r.code, 0, "{}", r.stderr);
     let sub = r.stdout.trim().to_string();
@@ -111,8 +112,59 @@ fn a_box_site() {
         w.file(&sub, "stew.yaml").unwrap(),
         format!("state: active\ntitle: 'sub'\nfrom: {id}\n")
     );
-    assert_eq!(w.stew_box(&["down", "--force", &sub], &cell).code, 2);
-    w.ok(&["down", "--force", &sub]);
+    // what is the host's to ask is not in a box's words
+    let url = a.to_str().unwrap();
+    for args in [
+        &["down", &sub][..],
+        &["down", "--force", &sub],
+        &["new", "--site", "t"],
+        &["up", &sub, "--site", "t2"],
+        &["repo", "drop", "--force", "a"],
+        &["export"],
+        &["exec", &sub, "--", "true"],
+        &["enter", &sub],
+    ] {
+        let r = w.stew_box(args, &cell);
+        assert_eq!(r.code, 2, "{args:?}: {}", r.stderr);
+        assert!(
+            r.stderr.contains("not available from a box"),
+            "{args:?}: {}",
+            r.stderr
+        );
+    }
+    // a stew on a host site: nothing a box asks reaches it, whatever stew the caller says
+    // it runs in; its `new` lands on the socket's site all the same
+    let host = w.new_stew(&[url]);
+    let host_root = w.root(&host);
+    for (args, cwd) in [
+        (&["agent", &host, "hi"][..], &cell),
+        (&["up", &host], &cell),
+        (&["repo", "add", &host, url], &cell),
+        (&["repo", "drop", &host, "a"], &cell),
+        (&["repo", "drop", "a"], &host_root),
+    ] {
+        let r = w.stew_box(args, cwd);
+        assert_ne!(r.code, 0, "{args:?}");
+        assert!(
+            r.stderr.contains("is placed on t"),
+            "{args:?}: {}",
+            r.stderr
+        );
+    }
+    assert!(host_root.join("a/README").is_file());
+    let r = w.stew_box(&["new"], &host_root);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let claimed = r.stdout.trim().to_string();
+    assert_eq!(w.placed()[&claimed]["site"], "b");
+    // what changes no site works
+    let r = w.stew_box(&["new", "--backlog", "--title", "later"], &cell);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = w.stew_box(&["status", "--json"], &cell);
+    assert!(r.code == 0 && r.stdout.contains(&host), "{}", r.stderr);
+    assert_eq!(w.stew_box(&["repo", "ls"], &cell).code, 0);
+    for s in [&sub, &claimed, &host] {
+        w.ok(&["down", "--force", s]);
+    }
     calls();
 
     // in a box no local path survives: these remotes don't count, so `down` refuses

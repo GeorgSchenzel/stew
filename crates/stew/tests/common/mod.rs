@@ -2,7 +2,7 @@
 
 //! A scratch world for stew's tests: its own HOME, git config, XDG and runtime dirs, a bare
 //! notes remote, repos as bare remotes, the daemon in the foreground on its own sockets (the
-//! host's and the boxes'), and the CLI as its client. Nothing of the user's (config, hc cores) is touched.
+//! host's and the one of site `b`'s boxes), and the CLI as its client. Nothing of the user's (config, hc cores) is touched.
 
 use std::fs;
 use std::io::Write;
@@ -184,8 +184,10 @@ pub struct World {
     pub stews: PathBuf,
     pub transcripts: PathBuf,
     pub socket: PathBuf,
-    /// The boxes' socket (what bento's channel would reach).
+    /// The socket of `box_site`'s boxes (what bento's channel would reach).
     pub box_socket: PathBuf,
+    /// The site that socket belongs to: `b` (no site unless `extra` has it).
+    pub box_site: String,
     /// Dirs put first on the daemon's PATH.
     pub path: Vec<PathBuf>,
     pub daemon: Option<Kid>,
@@ -219,6 +221,7 @@ impl World {
             transcripts,
             socket,
             box_socket,
+            box_site: "b".into(),
             path: vec![],
             daemon: None,
         };
@@ -231,7 +234,8 @@ impl World {
         self.daemon.take();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_stew"));
         cmd.args(["daemon", "--socket", self.socket.to_str().unwrap()])
-            .args(["--box-socket", self.box_socket.to_str().unwrap()])
+            .arg("--box-socket")
+            .arg(format!("{}={}", self.box_site, self.box_socket.display()))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -263,7 +267,7 @@ impl World {
         self.stew_on(&self.socket, args, cwd, stdin)
     }
 
-    /// `stew` in `cwd` as a process in a box runs it: on the boxes' socket.
+    /// `stew` in `cwd` as a process in a box of `box_site` runs it: on that site's socket.
     pub fn stew_box(&self, args: &[&str], cwd: &Path) -> Run {
         self.stew_on(&self.box_socket, args, cwd, None)
     }

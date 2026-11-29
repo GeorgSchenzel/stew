@@ -119,14 +119,23 @@ in
           default this flake's own rev.
         '';
       };
+      site = lib.mkOption {
+        type = lib.types.str;
+        default = "desktop";
+        description = ''
+          The site (`sites:` in stew's config.yaml, a bento one) whose boxes reach the hub
+          through `stew-box.socket`: what a box asks there is done on this site. bento's
+          channels are the same for every box, so this is the one site of boxes.
+        '';
+      };
       hubSocket = lib.mkOption {
         type = lib.types.str;
         default = "~/.local/state/stew/box.sock";
         description = ''
-          The `stew` channel's host socket: the hub's socket for boxes, `stew-box.socket`'s
-          `%S/stew/box.sock`, which takes only what a box may ask (bento expands `~`; set
-          this when `XDG_STATE_HOME` is not `~/.local/state`). Not the host's
-          `stew.sock`: every process in every cell reaches the channel.
+          The `stew` channel's host socket: the hub's socket for the boxes of `site`,
+          `stew-box.socket`'s `%S/stew/box.sock`, which takes only what a box may ask (bento
+          expands `~`; set this when `XDG_STATE_HOME` is not `~/.local/state`). Not the
+          host's `stew.sock`: every process in every cell reaches the channel.
         '';
       };
       skillsFrom = lib.mkOption {
@@ -198,6 +207,7 @@ in
             hc = cfg.hcPackage;
             # the git the user's config is written for (helpers by store path)
             git = config.programs.git.package or pkgs.git;
+            boxSite = cfg.bento.site;
             packages = cfg.agentPackages ++ cfg.extraPackages;
           }
         );

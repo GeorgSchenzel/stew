@@ -102,14 +102,14 @@ enum Cmd {
         #[arg(long)]
         push: bool,
     },
-    /// The hub's daemon (systemd starts it, on its two sockets; in tests, in the foreground)
+    /// The hub's daemon (systemd starts it, on its sockets; in tests, in the foreground)
     Daemon {
         /// Listen here instead of ~/.local/state/stew/stew.sock (or systemd's sockets)
         #[arg(long)]
         socket: Option<PathBuf>,
-        /// Listen here for boxes too, who may ask only a short list (none: no box socket)
-        #[arg(long)]
-        box_socket: Option<PathBuf>,
+        /// Listen here too, for the boxes of a site: what they ask is on that site
+        #[arg(long, value_name = "SITE=PATH")]
+        box_socket: Vec<String>,
     },
 }
 
@@ -149,12 +149,15 @@ fn run(cli: Cli) -> Result<u8> {
     match cli.cmd {
         Cmd::Daemon { socket, box_socket } => {
             let activated = daemon::activated();
-            let given = socket.is_some() || box_socket.is_some();
+            let given = socket.is_some() || !box_socket.is_empty();
             let listeners = if activated.is_empty() || given {
                 let host = socket.clone().unwrap_or_else(|| paths.socket());
                 let mut l = vec![(daemon::bind(&host)?, Door::Host)];
-                if let Some(b) = &box_socket {
-                    l.push((daemon::bind(b)?, Door::Box));
+                for b in &box_socket {
+                    let (site, path) = b
+                        .split_once('=')
+                        .ok_or_else(|| Error::Fail(format!("--box-socket {b}: not SITE=PATH")))?;
+                    l.push((daemon::bind(Path::new(path))?, Door::Box(site.into())));
                 }
                 l
             } else {

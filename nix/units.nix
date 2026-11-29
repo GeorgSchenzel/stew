@@ -1,5 +1,5 @@
 # The hub's user units, as home-manager's `systemd.user` attrsets: the daemon on its two
-# sockets (`stew.socket`, `stew-box.socket`, `stew.service`), the hub's always-on hc core
+# sockets (`stew.socket`, `stew-box.socket` for the boxes of site `boxSite`, `stew.service`), the hub's always-on hc core
 # (`stew-hc.service`), and the hourly timer (`stew-hourly.timer`: sessions export).
 # Everything comes from store paths (never a profile): ExecStart names the packages, and
 # PATH is built from them. Every unit's PATH reaches `stew` (hc's vias run `stew exec` by
@@ -11,6 +11,7 @@
   pkgs,
   stew,
   hc,
+  boxSite,
   git ? pkgs.git,
   packages ? [ ],
 }:
@@ -36,9 +37,9 @@ let
 in
 {
   # two sockets in the state dir (paths without the uid, so bento's config can name them),
-  # told apart by their names (`LISTEN_FDNAMES`): the host's, for the host CLI and host
-  # stews' `STEW_HUB`, which may ask anything; and the boxes', the bento channel's host end,
-  # which may ask only a short list
+  # told apart by their names (`LISTEN_FDNAMES`): `host`, for the host CLI and host stews'
+  # `STEW_HUB`, which may ask anything; and the one named after a site, the bento channel's
+  # host end for that site's boxes, which takes a box's calls and runs them on that site
   sockets.stew = {
     Unit.Description = "stew hub socket (the host's)";
     Socket = {
@@ -51,10 +52,10 @@ in
   };
 
   sockets.stew-box = {
-    Unit.Description = "stew hub socket (the boxes')";
+    Unit.Description = "stew hub socket (the boxes of site ${boxSite})";
     Socket = {
       ListenStream = "%S/stew/box.sock";
-      FileDescriptorName = "box";
+      FileDescriptorName = boxSite;
       Service = "stew.service";
       SocketMode = "0600";
       DirectoryMode = "0700";

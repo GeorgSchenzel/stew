@@ -45,8 +45,8 @@ is no finding of the pushed check.
 
 ## Commands
 The same binary on the host and in a stew. In a stew it talks to `STEW_HUB`
-(`unix:<socket>`; in a box the hub's socket for boxes, which takes only a short list, see
-The hub) and knows its stew from its `notes/` branch.
+(`unix:<socket>`; in a box the hub's socket for its site's boxes, which takes only a short
+list, see The hub) and knows its stew from its `notes/` branch.
 
 | Command | What |
 |---|---|
@@ -60,27 +60,27 @@ The hub) and knows its stew from its `notes/` branch.
 | `repo ls` | the repos stews have used, from their locks |
 | `exec <id> [--no-start] [-t] -- cmd…`, `enter <id>`, `attach <id>/<name>` | run in a placed stew; an agent's terminal |
 | `export [--push]` | every site's sessions to the transcripts repo (hourly) |
-| `daemon [--socket p] [--box-socket q]` | the hub (on `q` too for boxes; none given: no box socket) |
+| `daemon [--socket p] [--box-socket site=q]…` | the hub (on `q` too, for the boxes of `site`; none given: no box socket) |
 
 A repo is a URL, or a name: the repo's name, or `owner/name` when two used repos share it,
 resolved against the locks on the hub's mirror.
 
 ## The hub
-`stew daemon`, on two sockets (systemd's, told apart by their names `host` and `box`; in
-the foreground `--socket` and `--box-socket`). The host's (`~/.local/state/stew/stew.sock`)
-is the host CLI's and host stews' (the host driver's `STEW_HUB`: the host is no sandbox)
-and takes everything. The boxes' (`~/.local/state/stew/box.sock`, the bento channel's host
-end, which every process in every cell reaches) takes only: `status`, `repo ls`; `new`
-without `--site` (`--backlog`, or placed on the caller's own site; `--start`, `--agent`,
-`--model` allowed); `up` without `--site` (on the caller's own site); `repo add`; `repo
-drop` without `--force`; `agent` for a stew placed on the caller's own site. Anything else
-(`down`, any `--force`, any `--site`, `export`, `exec`, `enter`, `attach`) is
-refused as not available from a box. The caller's own site is the one the stew it names
-(its `notes/` branch, the caller's own word) is placed on, as the sites say (when they
-can't tell, refused), and it must be a sandbox (a box); `repo add` and `repo drop` from a box refuse a stew placed on a site that is not. So
-a box can't cause anything on a host site (`src/daemon.rs`: `box_may`, `Hub::box_call`).
-Known limit: bento's channels are global, so all boxes share the one box socket; with a
-second box, a box could name a stew of the other. One box is what exists.
+`stew daemon`, on the host's socket and one for each site of boxes (systemd's, told apart
+by their names: `host`, else the site's; in the foreground `--socket` and `--box-socket
+site=path`). The host's (`~/.local/state/stew/stew.sock`) is the host CLI's and host stews'
+(the host driver's `STEW_HUB`: the host is no sandbox) and takes every call
+(`proto::Call`). A site's (`~/.local/state/stew/box.sock`, the bento channel's host end,
+which every process in every cell reaches) reads the same request as a `proto::BoxCall`:
+`status`, `repo ls`, `new` (`--backlog`, or placed; `--start`, `--agent`, `--model`
+allowed), `up`, `repo add`, `repo drop`, `agent`. That type has no `down`, `export`, `exec`
+or `enter`, no `--site` and no `--force`: a request with one of them does not parse and is
+refused as not available from a box. The site is the socket's, never the caller's word:
+`new` and `up` place there, and a stew a call names must be on that site or on none
+(`Hub::box_dispatch`, `src/daemon.rs`). A socket whose site is not a bento one takes
+nothing. bento's channels are the same for every box, so today one site of boxes can be
+wired (`services.stew.bento.site`); a second needs its own socket unit and a channel per
+box from bento.
 
 Every request carries the client's protocol version; any other is refused with a word to
 rebuild. The hub keeps no state of its own: a mirror of the notes repo
@@ -150,7 +150,8 @@ warning, never a refusal of `down`.
 ## Nix
 `homeManagerModules.default` (`services.stew.enable`): the package, hc, and the units
 (`nix/units.nix`): `stew.socket` (`%S/stew/stew.sock`, named `host`), `stew-box.socket`
-(`%S/stew/box.sock`, named `box`) and `stew.service` (both sockets), `stew-hc.service`
+(`%S/stew/box.sock`, named after its site, `bento.site`, default `desktop`) and
+`stew.service` (both sockets), `stew-hc.service`
 (the hub's hc core), `stew-hourly.timer` (`stew export`). They name
 store paths only; PATH is stew's own tools plus `agentPackages` (what host stews' agents
 get) and `extraPackages` (bento when `programs.bento` is enabled). claude-code is unfree

@@ -4,7 +4,8 @@
 //! lines until it has its answer (with `progress`, `Reply::Progress` lines come first),
 //! then closes. Nobody half-closes (a guest `SHUT_WR` can truncate buffered data on a
 //! channel), so a message ends at its newline, never at EOF. Every request carries the
-//! client's `VERSION`; the hub refuses any other.
+//! client's `VERSION`; the hub refuses any other. The CLI always sends a `Call`; a box's socket
+//! reads the same line as a `BoxCall`, which has no words for what a box may not ask.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -23,7 +24,7 @@ pub const MAX_REQUEST: u64 = 4 << 20;
 pub const MAX_BRIEF: usize = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Request {
+pub struct Request<C = Call> {
     /// The client's protocol version: the hub answers only its own.
     pub version: u32,
     /// The stew the client runs in (from its `notes/` branch), if any: `from` for `new`,
@@ -34,7 +35,7 @@ pub struct Request {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub progress: bool,
     #[serde(flatten)]
-    pub call: Call,
+    pub call: C,
 }
 
 impl Request {
@@ -136,6 +137,56 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         push: bool,
     },
+}
+
+/// What a box may ask, on its site's socket: `Call` without what is the host's (`down`,
+/// `export`, `where`, `attach`, any `site`, any `force`). The site is the socket's, so there is
+/// no field for one; a request with anything else in it does not parse.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "call", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BoxCall {
+    New {
+        #[serde(default)]
+        repos: Vec<String>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        brief: Option<String>,
+        #[serde(default)]
+        backlog: bool,
+        #[serde(default)]
+        start: bool,
+        #[serde(default)]
+        agent: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+    },
+    Up {
+        id: String,
+    },
+    RepoAdd {
+        #[serde(default)]
+        id: Option<String>,
+        repo: String,
+    },
+    RepoDrop {
+        #[serde(default)]
+        id: Option<String>,
+        repo: String,
+    },
+    Agent {
+        id: String,
+        #[serde(default)]
+        agent: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        task: String,
+    },
+    Status {
+        #[serde(default)]
+        id: Option<String>,
+    },
+    RepoLs,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
