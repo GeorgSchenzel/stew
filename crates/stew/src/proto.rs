@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// Bumped when a request or reply changes incompatibly.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 
 /// The longest request line the daemon reads (a brief travels inside one).
 pub const MAX_REQUEST: u64 = 4 << 20;
@@ -88,6 +88,12 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         force: bool,
     },
+    /// Sets a key of a stew's `stew.yaml` (`state`, the only one).
+    Set {
+        id: String,
+        key: String,
+        value: String,
+    },
     /// Clones a repo into a placed stew (`id` none: the caller's own).
     RepoAdd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,7 +145,7 @@ pub enum Call {
 }
 
 /// What a box may ask, on its site's socket: `Call` without what is the host's (`down`,
-/// `export`, `where`, any `site`, any `force`). The site is the socket's, so there is
+/// `set`, `export`, `where`, any `site`, any `force`). The site is the socket's, so there is
 /// no field for one; a request with anything else in it does not parse.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "call", rename_all = "snake_case", deny_unknown_fields)]

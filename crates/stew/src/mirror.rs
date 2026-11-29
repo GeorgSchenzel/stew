@@ -156,10 +156,10 @@ impl Mirror {
         Ok(String::from_utf8_lossy(&out).trim().to_string())
     }
 
-    /// Writes `stew/<id>`'s `path` (a file of the tool's own: `stew.lock`) as one commit on
-    /// the branch's tip as last fetched, pushed only if the remote still has that tip. No
-    /// commit when the branch has that content already.
-    pub fn commit_file(&self, id: &str, path: &str, content: &str, message: &str) -> Result<()> {
+    /// Writes `stew/<id>`'s `files` (path, content: `stew.lock`, `stew.yaml` with the state
+    /// set) as one commit on the branch's tip as last fetched, pushed only if the remote still
+    /// has that tip. No commit when the branch has that content already.
+    pub fn commit_files(&self, id: &str, files: &[(&str, &str)], message: &str) -> Result<()> {
         let refname = branch(id);
         let old = git(&self.dir, ["rev-parse", "--verify", "--quiet", &refname])
             .map_err(|_| fail!("no stew {id} (no branch stew/{id})"))?;
@@ -169,14 +169,16 @@ impl Mirror {
         let env = [("GIT_INDEX_FILE", index_str.as_str())];
         let made = (|| {
             git_with(&self.dir, ["read-tree", &old], &env, None)?;
-            let sha = self.write(["hash-object", "-w", "--stdin"], content.as_bytes())?;
-            let info = format!("100644,{sha},{path}");
-            git_with(
-                &self.dir,
-                ["update-index", "--add", "--cacheinfo", &info],
-                &env,
-                None,
-            )?;
+            for (path, content) in files {
+                let sha = self.write(["hash-object", "-w", "--stdin"], content.as_bytes())?;
+                let info = format!("100644,{sha},{path}");
+                git_with(
+                    &self.dir,
+                    ["update-index", "--add", "--cacheinfo", &info],
+                    &env,
+                    None,
+                )?;
+            }
             let tree = git_with(&self.dir, ["write-tree"], &env, None)?;
             let tree = String::from_utf8_lossy(&tree).trim().to_string();
             if tree == git(&self.dir, ["rev-parse", &format!("{old}^{{tree}}")])? {

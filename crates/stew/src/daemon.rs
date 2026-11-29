@@ -196,6 +196,7 @@ impl Hub {
             ),
             Call::Up { id, site } => self.up(config, &id, site.as_deref()),
             Call::Down { id, force } => self.down(config, &id, force),
+            Call::Set { id, key, value } => self.set(config, &id, &key, &value),
             Call::RepoAdd { id, repo } => self.add(config, own(id.as_deref(), caller)?, &repo),
             Call::RepoDrop { id, repo, force } => {
                 self.drop_repo(config, own(id.as_deref(), caller)?, &repo, force)
@@ -489,6 +490,11 @@ mod tests {
             down(true),
             Call::Export { push: true },
             exec,
+            Call::Set {
+                id: id(),
+                key: "state".into(),
+                value: "done".into(),
+            },
         ] {
             let l = line(call);
             assert!(parse_request::<BoxCall>(&l).is_err(), "{l}");

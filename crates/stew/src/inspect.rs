@@ -1,6 +1,7 @@
 //! stew's code that runs where a stew lives, through the driver's `exec`: the pushed check
-//! (`scripts/inspect.sh`), the clones and the notes hook (`scripts/clone.sh`), and the lock
-//! (`scripts/lock.sh`: what the hook, `stew hook`, runs, and what `down` reads).
+//! (`scripts/inspect.sh`), the clones and the notes hook (`scripts/clone.sh`), the lock
+//! (`scripts/lock.sh`: what the hook, `stew hook`, runs, and what `down` reads), and `stew
+//! set`'s commit in `notes/` (`scripts/set.sh`).
 //!
 //! "Everything is pushed" means, in every clone and `notes/`: no uncommitted changes, no
 //! untracked files, no stash, and every local branch's tip contained in some remote ref.
@@ -20,6 +21,7 @@ use crate::error::{Result, fail};
 pub const INSPECT: &str = include_str!("scripts/inspect.sh");
 pub const CLONE: &str = include_str!("scripts/clone.sh");
 pub const LOCK: &str = include_str!("scripts/lock.sh");
+pub const SET: &str = include_str!("scripts/set.sh");
 
 /// How long the pushed check may take (it fetches every remote of every clone; a stalled
 /// connection fails sooner, inspect.sh sets low-speed limits).

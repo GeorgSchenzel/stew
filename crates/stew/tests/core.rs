@@ -649,3 +649,142 @@ fn repo_drop() {
     w.ok(&["up", &later]);
     assert!(w.root(&later).join("a/README").is_file());
 }
+
+/// `stew set <id> state=…` changes the `state:` line alone. Not placed: a commit on its
+/// branch through the hub's mirror. Placed: a commit in its notes/, pushed from there, with
+/// no hook and no other file; refused on a changed stew.yaml or a push that does not go
+/// (notes/ as it was). A deleted stew is not on the board, says nothing, is shown by its id,
+/// and comes back with another state; while placed it can't be deleted.
+#[test]
+fn set_the_state() {
+    let w = World::new("");
+    let subject = |id: &str| {
+        w.git(
+            &w.notes,
+            &["log", "-1", "--format=%s", &format!("stew/{id}")],
+        )
+    };
+
+    // not placed: a hand-kept stew.yaml keeps every other byte
+    let later = w.new_stew(&["--backlog", "--title", "Later"]);
+    let other = w.env.base.join("other");
+    w.git(
+        &w.env.base,
+        &[
+            "clone",
+            "-q",
+            "-b",
+            &format!("stew/{later}"),
+            w.notes.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    let kept = "# mine\nstate: backlog   # was\ntitle: 'Later'\nsummary: s\n";
+    fs::write(other.join("stew.yaml"), kept).unwrap();
+    w.sh(&other, "git commit -qam kept && git push -q");
+    w.ok(&["set", &later, "state=active"]);
+    assert_eq!(
+        w.file(&later, "stew.yaml").unwrap(),
+        kept.replace("backlog", "active")
+    );
+    assert_eq!(subject(&later), "stew: state active");
+    for (args, says) in [
+        (&["set", &later, "title=x"][..], "the keys: state"),
+        (
+            &["set", &later, "state=parked"],
+            "not one of backlog, active, done, deleted",
+        ),
+        (&["set", &later, "state"], "not KEY=VALUE"),
+    ] {
+        let r = w.stew(args);
+        assert_ne!(r.code, 0, "{args:?}");
+        assert!(r.stderr.contains(says), "{args:?}: {}", r.stderr);
+    }
+
+    // deleted: hidden and silent (a lock that does not read too), shown by its id
+    w.ok(&["set", &later, "state=deleted"]);
+    w.sh(
+        &other,
+        "git pull -q && printf 'x: [\\n' > stew.lock && git add stew.lock && git commit -qm lock && git push -q",
+    );
+    let r = w.ok(&["status"]);
+    assert!(
+        !r.stdout.contains(&later) && !r.stderr.contains(&later),
+        "{}{}",
+        r.stdout,
+        r.stderr
+    );
+    let v: serde_json::Value = serde_json::from_str(&w.ok(&["status", "--json"]).stdout).unwrap();
+    assert!(common::stews(&v).iter().all(|s| s["id"] != later.as_str()));
+    let full = w.ok(&["status", &later]).stdout;
+    assert!(full.contains("state    deleted\n"), "{full}");
+    w.ok(&["set", &later, "state=backlog"]);
+    let r = w.ok(&["status"]);
+    assert!(
+        r.stdout.contains(&format!("backlog\n  {later}  Later\n"))
+            && r.stderr.contains(&format!("stew/{later}: stew.lock")),
+        "{}{}",
+        r.stdout,
+        r.stderr
+    );
+
+    // placed: committed in notes/ and pushed from there, nothing else touched
+    let id = w.new_stew(&["--title", "Placed"]);
+    let notes = w.root(&id).join("notes");
+    w.sh(&notes, "echo x > mine && echo y > staged && git add staged");
+    w.ok(&["set", &id, "state=backlog"]);
+    assert_eq!(
+        fs::read_to_string(notes.join("stew.yaml")).unwrap(),
+        "state: backlog\ntitle: 'Placed'\n"
+    );
+    assert_eq!(
+        head(&w, &notes),
+        w.git(&w.notes, &["rev-parse", &format!("stew/{id}")])
+    );
+    assert_eq!(subject(&id), "stew: state backlog");
+    assert_eq!(tree(&w, &id), ["LOG.md", "stew.yaml"]);
+    let status = "A  staged\n?? mine";
+    assert_eq!(w.git(&notes, &["status", "--porcelain"]), status);
+    assert_eq!(
+        w.git(&notes, &["status", "-sb"]).lines().next().unwrap(),
+        format!("## stew/{id}...origin/stew/{id}")
+    );
+
+    // a changed stew.yaml: refused, nothing changed
+    w.sh(&notes, "echo 'summary: x' >> stew.yaml");
+    let r = w.stew(&["set", &id, "state=done"]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(r.stderr.contains("not committed"), "{}", r.stderr);
+    w.sh(&notes, "git checkout -q stew.yaml");
+    assert!(
+        w.file(&id, "stew.yaml")
+            .unwrap()
+            .starts_with("state: backlog\n")
+    );
+
+    // a push that does not go: refused, notes/ as it was
+    let before = head(&w, &notes);
+    let hook = w.notes.join("hooks/pre-receive");
+    common::script(&hook, "#!/bin/sh\necho no >&2\nexit 1\n");
+    let r = w.stew(&["set", &id, "state=done"]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(r.stderr.contains("could not push"), "{}", r.stderr);
+    assert_eq!(head(&w, &notes), before);
+    assert_eq!(w.git(&notes, &["status", "--porcelain"]), status);
+    assert!(
+        fs::read_to_string(notes.join("stew.yaml"))
+            .unwrap()
+            .starts_with("state: backlog\n")
+    );
+    fs::remove_file(&hook).unwrap();
+
+    // deleted while placed: refused
+    let r = w.stew(&["set", &id, "state=deleted"]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(r.stderr.contains("take it down first"), "{}", r.stderr);
+    assert!(
+        w.file(&id, "stew.yaml")
+            .unwrap()
+            .starts_with("state: backlog\n")
+    );
+}

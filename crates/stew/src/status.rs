@@ -3,7 +3,8 @@
 //! site's word for it from the sites (one
 //! call each), its agents (one call to hc), and whether it is blocked (a `needs` that is not
 //! done), and what a command is doing to it right now. Done stews are listed for two weeks
-//! after their last commit, and while they are placed. The board is the view every client
+//! after their last commit, and while they are placed; deleted ones never (one asked for by
+//! its id is shown). The board is the view every client
 //! renders as it comes (`board`): the stews by state, in order. A box's call is warned only
 //! about its own branch (`Warn`). `repo ls`: the repos stews have used, from their locks.
 
@@ -106,15 +107,19 @@ impl Hub {
                     continue;
                 }
             };
+            // a deleted stew is not listed and says nothing, unless it is asked for
+            let said = meta.state != "deleted" || one == Some(b.id.as_str());
             let [_, lock, log] = b.files;
             let repos = parse_lock(lock.as_deref().unwrap_or("")).unwrap_or_else(|e| {
-                if warn.of(&b.id) {
+                if said && warn.of(&b.id) {
                     warnings.push(format!("stew/{}: {e}", b.id));
                 }
                 vec![]
             });
             let at = sites.find(&b.id).unwrap_or_else(|e| {
-                warnings.push(e.to_string());
+                if said {
+                    warnings.push(e.to_string());
+                }
                 None
             });
             stews.push(Stew {
@@ -154,8 +159,11 @@ impl Hub {
                     return Err(fail!("no stew {id}"));
                 }
             }
-            None => stews
-                .retain(|s| s.state != "done" || s.site.is_some() || now - s.updated < DONE_LISTED),
+            None => stews.retain(|s| match s.state.as_str() {
+                "deleted" => false,
+                "done" => s.site.is_some() || now - s.updated < DONE_LISTED,
+                _ => true,
+            }),
         }
 
         if stews.iter().any(|s| s.live.as_deref() == Some("up")) {

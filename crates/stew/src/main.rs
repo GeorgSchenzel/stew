@@ -60,6 +60,13 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
+    /// Set a key of a stew's stew.yaml: `state=` backlog, active, done or deleted (hidden
+    /// from the board; refused while it is placed)
+    Set {
+        id: String,
+        #[arg(value_name = "KEY=VALUE")]
+        pair: String,
+    },
     /// A stew's repos: add, drop; the repos stews have used
     Repo {
         #[command(subcommand)]
@@ -215,6 +222,13 @@ fn run(cli: Cli) -> Result<u8> {
         }
         Cmd::Up { id, site } => done(call(&paths, Call::Up { id, site })?),
         Cmd::Down { id, force } => done(call(&paths, Call::Down { id, force })?),
+        Cmd::Set { id, pair } => {
+            let (key, value) = pair
+                .split_once('=')
+                .ok_or_else(|| Error::Fail(format!("{pair}: not KEY=VALUE (`state=done`)")))?;
+            let (key, value) = (key.into(), value.into());
+            done(call(&paths, Call::Set { id, key, value })?)
+        }
         Cmd::Repo {
             cmd: RepoCmd::Add { mut args },
         } => {

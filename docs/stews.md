@@ -18,7 +18,7 @@ changes.
 
 | File | Written by | Holds |
 |---|---|---|
-| `stew.yaml` | stew once, at `new`; then you and agents | the state and what the board shows |
+| `stew.yaml` | stew at `new` (its `state:` at `set`); then you and agents | the state and what the board shows |
 | `LOG.md` | agents (stew writes the first line) | what happened, a line each |
 | `stew.lock` | stew only | the repos of the stew |
 | `BRIEF.md` | stew, at `new --brief` | what the stew started with |
@@ -27,7 +27,7 @@ changes.
 ### `stew.yaml`
 
 ```yaml
-state: active            # required: backlog, active or done
+state: active            # required: backlog, active, done or deleted
 title: 'Port forwarding'
 summary: |
   What this is about, for the board.
@@ -39,8 +39,13 @@ from: brisk-otter        # the stew it was made from
   warning in `stew status` (in a box, only of its own stew's branch) and is not listed;
   commands on it refuse.
 - A stew is **blocked** while a stew in its `needs` is not `done`.
-- Unknown keys are ignored, so the file can hold more. stew writes it once and never
-  again: the state is changed by editing the file and committing.
+- Unknown keys are ignored, so the file can hold more. stew writes it at `new`; after
+  that only its `state:` line, at `stew set <id> state=…` (that line alone: every other
+  byte stays). Otherwise the state is changed by editing the file
+  and committing.
+- A **deleted** stew is only hidden: it is on no board and in no warning, `stew status
+  <id>` still shows it, and its branch stays. `stew set <id> state=backlog` brings it back.
+  A placed stew is taken down before it is deleted.
 
 ### `LOG.md`
 

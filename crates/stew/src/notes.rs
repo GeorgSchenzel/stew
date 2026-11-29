@@ -1,7 +1,8 @@
 //! A stew's files on its notes branch, as the tool knows them:
-//! - `stew.yaml`: written once at creation (`state`, `title` and `from` when there are
-//!   ones), then people's and agents'; read leniently (unknown keys ignored), never written
-//!   again. `state:` is required.
+//! - `stew.yaml`: written at creation (`state`, `title` and `from` when there are ones),
+//!   then people's and agents'; read leniently (unknown keys ignored). The tool writes it
+//!   again only to set its `state:` line (`with_state`: `stew set`, `down --done`). `state:`
+//!   is required.
 //! - `LOG.md`: agents' dated lines; the first one is the tool's, at creation.
 //! - `stew.lock`: the tool's only (`scripts/lock.sh`, the notes clone's pre-commit hook): each
 //!   clone's name, remote, branch and commit.
@@ -62,7 +63,49 @@ pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-/// `stew.yaml` as the tool writes it, once: `state`, then `title` and `from` when given.
+/// The states `stew set` takes (`deleted`: hidden from the board).
+pub const STATES: [&str; 4] = ["backlog", "active", "done", "deleted"];
+
+/// `stew.yaml` with its `state:` line saying `state`, every other byte as it was (a comment
+/// after a plain value stays). An error when the state is not a value on that line of its own
+/// (a block or flow value, a mapping that is not a block): that one is set by hand.
+pub fn with_state(text: &str, state: &str) -> Result<String> {
+    let before = parse_meta(text)?;
+    let mut out = String::with_capacity(text.len() + state.len());
+    let mut found = false;
+    for line in text.split_inclusive('\n') {
+        let Some(rest) = line.strip_prefix("state:").filter(|_| !found) else {
+            out.push_str(line);
+            continue;
+        };
+        found = true;
+        let body = rest.trim_end_matches(['\n', '\r']);
+        let end = &rest[body.len()..];
+        // `# …` after whitespace is a comment, unless the value is quoted
+        let quoted = body.trim_start().starts_with(['\'', '"']);
+        let hash = body
+            .char_indices()
+            .find(|&(i, c)| c == '#' && i > 0 && body[..i].ends_with([' ', '\t']))
+            .map(|(i, _)| i);
+        let comment = match hash {
+            Some(i) if !quoted => &body[body[..i].trim_end().len()..],
+            _ => "",
+        };
+        out.push_str(&format!("state: {state}{comment}{end}"));
+    }
+    let want = Meta {
+        state: state.to_string(),
+        ..before
+    };
+    if !found || parse_meta(&out).ok() != Some(want) {
+        return Err(fail!(
+            "stew.yaml's `state:` is not a value on a line of its own: set it there by hand"
+        ));
+    }
+    Ok(out)
+}
+
+/// `stew.yaml` as the tool writes it at creation: `state`, then `title` and `from` when given.
 pub fn initial_meta(state: &str, title: Option<&str>, from: Option<&str>) -> String {
     let mut out = format!("state: {state}\n");
     if let Some(t) = title {
@@ -161,6 +204,29 @@ mod tests {
             last_line("- a\n- 2026-11-28 b\n\n"),
             Some("- 2026-11-28 b".into())
         );
+    }
+
+    #[test]
+    fn the_state_line_is_set_alone() {
+        let y =
+            "# mine\nstate: active            # required\ntitle: 'a: b'\nsummary: |\n  state: x\n";
+        assert_eq!(
+            with_state(y, "done").unwrap(),
+            "# mine\nstate: done            # required\ntitle: 'a: b'\nsummary: |\n  state: x\n"
+        );
+        assert_eq!(
+            with_state("title: t\r\nstate: 'it''s #1'\r\n", "backlog").unwrap(),
+            "title: t\r\nstate: backlog\r\n"
+        );
+        assert_eq!(with_state("state: done", "done").unwrap(), "state: done");
+        for odd in [
+            "state: |\n  active\n",
+            "state:\n  active\n",
+            "{state: active}\n",
+            "title: t\n",
+        ] {
+            assert!(with_state(odd, "done").is_err(), "{odd}");
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! The hub's commands on stews: new, up, down, add, agent, export, and where `exec` and
-//! `enter` run. A stew is placed on the site that lists a place of its id (bento: a
+//! The hub's commands on stews: new, up, down, add, set, agent, export, and where `exec`
+//! and `enter` run. A stew is placed on the site that lists a place of its id (bento: a
 //! cell, host: a dir); the hub keeps no record of it, it asks the sites. The daemon reaches
 //! a placed stew only through its site's driver; all git in clones and `notes/` runs where
 //! the stew lives, through `exec` (`inspect`).
@@ -13,7 +13,7 @@ use crate::daemon::{FETCH_TTL, Hub, progress};
 use crate::driver::{self, Driver, ExecOpts};
 use crate::error::{Error, Result, fail};
 use crate::id;
-use crate::inspect::{self, CLONE, LOCK, sh};
+use crate::inspect::{self, CLONE, LOCK, SET, sh};
 use crate::notes::{self, lock_yaml, parse_lock};
 use crate::proto::{LockEntry, Reply};
 use crate::refs::ls_remotes;
@@ -23,6 +23,9 @@ use crate::url::{looks_like_url, normalize, owner_name, repo_name};
 
 /// How long `repo add`'s clone may take.
 const ADD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// How long each of `set`'s steps in a placed stew may take (the second pushes).
+const SET_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// Marks a stew busy for one command, with what it is doing (status shows it); another
 /// command on it at once is refused.
@@ -421,7 +424,7 @@ impl Hub {
                 let _last = self.mirror_lock();
                 mirror.ensure()?;
                 mirror.fetch()?;
-                mirror.commit_file(id, "stew.lock", &lock_yaml(&lock), "stew: lock")
+                mirror.commit_files(id, &[("stew.lock", &lock_yaml(&lock))], "stew: lock")
             });
         match res {
             Ok(()) => {}
@@ -494,10 +497,9 @@ impl Hub {
                 return Err(fail!("stew {id}'s lock has no repo {name}"));
             }
             progress(&format!("{id}: writing its lock without {name}"));
-            mirror.commit_file(
+            mirror.commit_files(
                 id,
-                "stew.lock",
-                &lock_yaml(&lock),
+                &[("stew.lock", &lock_yaml(&lock))],
                 &format!("stew: lock without {name}"),
             )?;
             return Ok(Reply::Done { warnings });
@@ -537,6 +539,78 @@ impl Hub {
         // its agents may be at work in notes/: the lock is the next notes commit's, or
         // `down`'s, as after `repo add`
         Ok(Reply::Done { warnings })
+    }
+
+    /// `stew set <id> <key>=<value>`; `state` is the only key. The state is written on its
+    /// `stew.yaml`'s own line (the rest of the file as it was). Not placed: a commit on its
+    /// branch through the mirror. Placed: a commit in its `notes/`, pushed from there
+    /// (`scripts/set.sh`), so the clone and the remote never part; `deleted` only once it is
+    /// taken down.
+    pub fn set(&self, config: &Config, id: &str, key: &str, value: &str) -> Result<Reply> {
+        id::check(id)?;
+        if key != "state" {
+            return Err(fail!("stew set knows no key {key} (the keys: state)"));
+        }
+        if !notes::STATES.contains(&value) {
+            return Err(fail!(
+                "state {value}: not one of {}",
+                notes::STATES.join(", ")
+            ));
+        }
+        let message = format!("stew: state {value}");
+        let _busy = self.busy(id, "setting its state")?;
+        let Some(site) = self.placed(config, id)? else {
+            let mirror = self.mirror(config)?;
+            let _last = self.mirror_lock();
+            mirror.ensure()?;
+            mirror.fetch()?;
+            let branch = mirror
+                .branches()?
+                .into_iter()
+                .find(|b| b.id == id)
+                .ok_or_else(|| fail!("no stew {id} (no branch stew/{id})"))?;
+            let yaml = notes::with_state(branch.files[0].as_deref().unwrap_or(""), value)?;
+            progress(&format!("{id}: writing state {value} on stew/{id}"));
+            mirror.commit_files(id, &[("stew.yaml", &yaml)], &message)?;
+            return Ok(Reply::Done { warnings: vec![] });
+        };
+        if value == "deleted" {
+            return Err(Error::Refused(format!(
+                "stew {id} is placed on {site}: take it down first (`stew down {id}`)"
+            )));
+        }
+        let (_, driver) = self.driver(config, Some(&site))?;
+        let run = |args: &[&str], stdin: Option<&[u8]>| -> Result<String> {
+            let out = driver.exec(id, &sh(SET, args), stdin, false, Some(SET_TIMEOUT))?;
+            if out.code == 3
+                && let Some(why) = out
+                    .stdout()
+                    .lines()
+                    .last()
+                    .and_then(|l| l.strip_prefix("R "))
+            {
+                return Err(Error::Refused(format!(
+                    "stew {id}: {why}; its state is not set"
+                )));
+            }
+            if !out.ok() {
+                return Err(fail!(
+                    "setting stew {id}'s state in its notes/ failed: {}",
+                    out.reason()
+                ));
+            }
+            Ok(out.stdout())
+        };
+        let read = run(&["read", id], None)?;
+        let (head, yaml) = read
+            .split_once('\n')
+            .ok_or_else(|| fail!("setting stew {id}'s state: notes/ said nothing"))?;
+        let new = notes::with_state(yaml, value)?;
+        if new != yaml {
+            progress(&format!("{id}: committing state {value} in its notes/"));
+            run(&["write", id, head, &message], Some(new.as_bytes()))?;
+        }
+        Ok(Reply::Done { warnings: vec![] })
     }
 
     /// A repo argument as a remote: a URL as it is (its https form), or a name (`name`, or
