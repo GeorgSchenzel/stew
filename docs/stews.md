@@ -79,7 +79,11 @@ first.
 A stew is **placed** when a site has a place of its id; otherwise it is only its branch.
 The hub keeps no record of this: it asks the sites each time.
 
-| Site | A stew's place | Isolation |
+A site is a way of placing stews: a driver and its settings, named in `sites:` in the
+config (`<node>/<site>` is its full name, on the board). There is none unless the config names
+one.
+
+| Driver | A stew's place | Isolation |
 |---|---|---|
 | `bento` | a cell of one box, `/workspace/<id>` in it | the VM; its own network namespace and docker |
 | `host` | a dir, `<root>/<id>` (default root `~/projects/stews`) | none |

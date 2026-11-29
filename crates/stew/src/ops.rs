@@ -276,6 +276,7 @@ impl Hub {
         }
         // on no site that answered: placed nowhere only if every site did
         sites.all_answered(&format!("placing stew {id}"))?;
+        let (site, driver) = self.driver(config, site)?;
         let branch = self
             .branches(config, Duration::ZERO, &mut warnings)?
             .into_iter()
@@ -284,7 +285,6 @@ impl Hub {
         let lock = branch.lock()?;
         let clones = clones_from(id, &lock, &mut warnings)?;
         let notes_remote = normalize(config.artifacts(&self.paths)?)?;
-        let (site, driver) = self.driver(config, site)?;
         self.place(
             id,
             &site,

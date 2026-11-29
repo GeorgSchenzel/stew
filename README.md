@@ -86,8 +86,8 @@ refused as not available from a box. The site is the socket's, never the caller'
 `new` and `up` place there, and a stew a call names must be on that site or on none
 (`Hub::box_dispatch`, `src/daemon.rs`). A socket whose site is not a bento one takes
 nothing. bento's channels are the same for every box, so today one site of boxes can be
-wired (`services.stew.bento.site`); a second needs its own socket unit and a channel per
-box from bento.
+wired (the module's, the bento site in `settings.sites`; two are an evaluation error); a
+second needs its own socket unit and a channel per box from bento.
 
 Every request carries the client's protocol version; any other is refused with a word to
 rebuild. The hub keeps no state of its own: a mirror of the notes repo
@@ -142,9 +142,10 @@ naming it (it could be there); an id two sites list is an error naming both.
 ## Config
 `~/.config/stew/config.yaml` (with nix: `services.stew.settings`, Install): `artifacts:`
 (the notes repo), `transcripts:`, `node:` (this device's name, default its hostname),
-`site:` (the default), `agent:`, `model:`, `sites:` (default `desktop: {driver: bento}`
-and `desktop-host: {driver: host}`), e.g. `{driver: bento, box: stews}`,
-`{driver: host, root: ~/projects/stews}`. Unknown keys are ignored at the top level and
+`site:` (the default), `agent:`, `model:`, `sites:` (by name, e.g. `bento: {driver: bento,
+box: stews}`, `host: {driver: host, root: ~/projects/stews}`). Without `sites:` there is
+none: `new` makes backlog stews only and what places one refuses, saying so; `status`,
+`repo ls` and the board work (a hub-only machine). Unknown keys are ignored at the top level and
 errors inside `sites:` and `host_sessions:`. A site's full name is `<node>/<site>`: the
 board, `status --json` and the transcripts' paths use it, to tell machines apart; the
 command line and the config name a site by its own name (`--site bento`).
@@ -171,6 +172,7 @@ services.stew.bento.enable = true;   # with bento's module imported: boxes reach
 services.stew.settings = {           # config.yaml (Config, above)
   artifacts = "git@gitlab.com:me/agent-notes.git";
   transcripts = "git@gitlab.com:me/agent-transcripts.git";
+  sites.bento = { driver = "bento"; box = "stews"; };   # the boxes bento.enable wires
 };
 ```
 
@@ -189,21 +191,23 @@ What must outlive a reboot (with impermanence: persist it):
 - What `host_sessions:` reads (`~/.claude/projects`, …), until the hourly export has it.
 - Box sites keep everything in bento's home; see bento's README.
 
-Not needed: `~/.local/state/stew` (the two sockets; systemd makes them).
+Not needed: `~/.local/state/stew` (the sockets; systemd makes them).
 
 ## Nix
 `homeManagerModules.default` (`services.stew.enable`): the package, hc, `settings` as
 `~/.config/stew/config.yaml`, and the units
-(`nix/units.nix`): `stew.socket` (`%S/stew/stew.sock`, named `host`), `stew-box.socket`
-(`%S/stew/box.sock`, named after its site, `bento.site`, default `desktop`) and
-`stew.service` (both sockets), `stew-hc.service`
+(`nix/units.nix`): `stew.socket` (`%S/stew/stew.sock`, named `host`), with `bento.enable`
+`stew-box.socket` (`%S/stew/box.sock`, named after the bento site) and `stew.service`
+(its sockets), `stew-hc.service`
 (the hub's hc core), `stew-hourly.timer` (`stew export`). ExecStart names store paths;
 the daemon and the core are started through the user's login shell (`%s -lc 'exec …'`),
 so their PATH is the one a terminal has. An agent in a host stew inherits the core's, so
 it may run what the user may; the daemon finds git, ssh, hc, `stew`, bento and opencode
 (for the export of a host site's sessions) there, by name. Agents in boxes get their
 tools from bento's config.
-`services.stew.bento.enable` adds stew's parts to
+`services.stew.bento.enable` (with bento's module imported) wires the bento site of
+`settings.sites` (exactly one: bento's channels are the same for every box, so a second, or
+none, is an evaluation error): its box socket, and stew's parts of
 bento's config: the `stew` channel to the hub's box socket (`bento.hubSocket`, default
 `~/.local/state/stew/box.sock`), the tools `stew` and `hc` from `bento.flake`, a copy of
 the host's skills dir in both agents' skills dirs at each boot (`bento.skillsFrom`,

@@ -480,9 +480,9 @@ mod tests {
             tty: false,
         };
         for call in [
-            new(false, Some("desktop-host")),
-            new(true, Some("desktop")),
-            up(Some("desktop")),
+            new(false, Some("host")),
+            new(true, Some("bento")),
+            up(Some("bento")),
             drop(true),
             down(false),
             down(true),

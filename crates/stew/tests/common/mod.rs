@@ -211,6 +211,22 @@ pub struct World {
 
 impl World {
     pub fn new(extra: &str) -> Self {
+        Self::with(|stews| {
+            format!(
+                "site: t\nsites:\n  t: {{driver: host, root: {}}}\n  t2: {{driver: host, root: {}2}}\n{extra}",
+                stews.display(),
+                stews.display()
+            )
+        })
+    }
+
+    /// A world whose config has no `sites:`.
+    pub fn without_sites() -> Self {
+        Self::with(|_| String::new())
+    }
+
+    /// A world whose config ends with what `rest` makes of the stews' dir.
+    fn with(rest: impl FnOnce(&Path) -> String) -> Self {
         let env = Env::new();
         let notes = env.base.join("remotes/notes.git");
         let transcripts = env.base.join("remotes/transcripts.git");
@@ -221,11 +237,10 @@ impl World {
         env.write(
             ".config/stew/config.yaml",
             &format!(
-                "artifacts: {}\ntranscripts: {}\nnode: n\nsite: t\nsites:\n  t: {{driver: host, root: {}}}\n  t2: {{driver: host, root: {}2}}\n{extra}",
+                "artifacts: {}\ntranscripts: {}\nnode: n\n{}",
                 notes.display(),
                 transcripts.display(),
-                stews.display(),
-                stews.display()
+                rest(&stews)
             ),
         );
         let socket = env.base.join("run/stew.sock");

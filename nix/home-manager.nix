@@ -1,5 +1,5 @@
 # services.stew on home-manager: stew (the daemon and the CLI), hc, the hub's units
-# (./units.nix): the daemon on its two sockets, the always-on hc core, and the hourly timer
+# (./units.nix): the daemon on its sockets, the always-on hc core, and the hourly timer
 # (sessions export to the transcripts repo), and `settings` as stew's config.yaml. The
 # packages default to this flake's; the daemon and the core run with the PATH of the user's
 # login shell, so what host stews' agents may run is what the user may.
@@ -7,11 +7,12 @@
 # stub, from the package, into the host's claude and opencode skills dirs. `herdr.enable` (off by default) links the
 # herdr-app `stews` panel and the `stews` layout that shows it (../herdr) into herdr-app's
 # config dir, file by file (the dirs stay herdr-app's).
-# With bento's module (`programs.bento`) imported, `bento.enable` (off by default) adds
-# stew's parts to bento's global config: the `stew` channel to the hub's box socket, stew and
-# hc as box tools (pinned to this flake's rev), a copy of the host's skills dir
-# (`bento.skillsFrom`) in both agents' skills dirs at each boot, and `STEW_HUB`. Each stew's cell gets its own `HC_SESSION` from stew; the hub's core is
-# hc's default session.
+# With bento's module (`programs.bento`) imported, `bento.enable` (off by default) wires the
+# boxes of the one bento site in `settings.sites` to the hub: its box socket, and stew's parts
+# of bento's global config: the `stew` channel to that socket, stew and hc as box tools
+# (pinned to this flake's rev), a copy of the host's skills dir (`bento.skillsFrom`) in both
+# agents' skills dirs at each boot, and `STEW_HUB`. Each stew's cell gets its own
+# `HC_SESSION` from stew; the hub's core is hc's default session.
 self: systems:
 {
   config,
@@ -25,6 +26,13 @@ let
   system = pkgs.stdenv.hostPlatform.system;
   supported = builtins.elem system systems;
   yaml = pkgs.formats.yaml { };
+  # the bento sites of `settings`; with bento's module and `bento.enable`, the one of them
+  # whose boxes reach the hub (`boxSite`, else none: no box socket)
+  bentoSites = lib.attrNames (
+    lib.filterAttrs (_: s: (s.driver or null) == "bento") (cfg.settings.sites or { })
+  );
+  wired = (options ? programs.bento.settings) && cfg.bento.enable;
+  boxSite = if wired && lib.length bentoSites == 1 then lib.head bentoSites else null;
 in
 {
   options.services.stew = {
@@ -68,9 +76,12 @@ in
       `herdr-app do layout.switch '{"name":"stews"}'`. Independent of `enable`'';
     bento = {
       enable = lib.mkEnableOption ''
-        stew's parts of bento's global config (`programs.bento.settings`): the `stew` channel,
-        stew and hc as tools, the host's skills (`skillsFrom`), `STEW_HUB` (every cell of a box gets them). Off by default: bento must be able to fetch and build `flake` (a tool it can't
-        build fails the box's boot)'';
+        the boxes of the bento site in `settings.sites` reaching the hub: its box socket
+        (`stew-box.socket`, named after the site), and stew's parts of bento's global config
+        (`programs.bento.settings`): the `stew` channel, stew and hc as tools, the host's
+        skills (`skillsFrom`), `STEW_HUB` (every cell of a box gets them). Needs exactly one
+        bento site: bento's channels are the same for every box. Off by default: bento must
+        be able to fetch and build `flake` (a tool it can't build fails the box's boot)'';
       flake = lib.mkOption {
         type = lib.types.str;
         default = "github:GeorgSchenzel/stew/${self.rev or "master"}";
@@ -80,20 +91,11 @@ in
           default this flake's own rev.
         '';
       };
-      site = lib.mkOption {
-        type = lib.types.str;
-        default = "desktop";
-        description = ''
-          The site (`sites:` in stew's config.yaml, a bento one) whose boxes reach the hub
-          through `stew-box.socket`: what a box asks there is done on this site. bento's
-          channels are the same for every box, so this is the one site of boxes.
-        '';
-      };
       hubSocket = lib.mkOption {
         type = lib.types.str;
         default = "~/.local/state/stew/box.sock";
         description = ''
-          The `stew` channel's host socket: the hub's socket for the boxes of `site`,
+          The `stew` channel's host socket: the hub's socket for the boxes of the bento site,
           `stew-box.socket`'s `%S/stew/box.sock`, which takes only what a box may ask (bento
           expands `~`; set this when `XDG_STATE_HOME` is not `~/.local/state`). Not the
           host's `stew.sock`: every process in every cell reaches the channel.
@@ -165,7 +167,7 @@ in
             inherit lib;
             stew = cfg.package;
             hc = cfg.hcPackage;
-            boxSite = cfg.bento.site;
+            inherit boxSite;
           }
         );
       })
@@ -173,6 +175,16 @@ in
     # only with bento's module imported (its options exist)
     ++ lib.optional (options ? programs.bento.settings) (
       lib.mkIf cfg.bento.enable {
+        assertions = [
+          {
+            assertion = lib.length bentoSites == 1;
+            message =
+              if bentoSites == [ ] then
+                "services.stew.bento.enable wires the boxes of the bento site in services.stew.settings.sites to the hub, and it has none."
+              else
+                "services.stew.settings.sites has several bento sites (${lib.concatStringsSep ", " bentoSites}): bento's channels are the same for every box, so only one site of boxes can be wired to the hub (services.stew.bento.enable).";
+          }
+        ];
         # the stew skill among the host's skills, which boxes get
         services.stew.hostSkills.enable = lib.mkDefault true;
         programs.bento.settings = {

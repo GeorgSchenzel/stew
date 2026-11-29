@@ -23,7 +23,7 @@ pub struct Config {
     pub agent: Option<String>,
     /// The model for that agent (passed through as `--model`).
     pub model: Option<String>,
-    /// Where stews are placed, by name. None: `desktop` (bento) and `desktop-host` (host).
+    /// Where stews are placed, by name. None: stews are only branches (`new --backlog`).
     pub sites: Option<BTreeMap<String, Site>>,
     /// The host's own sessions for the export (off when absent).
     pub host_sessions: Option<HostSessions>,
@@ -103,23 +103,19 @@ impl Config {
         format!("{}/{site}", self.node())
     }
 
-    /// Every site: the configured ones, else the defaults.
+    /// Every configured site (none without `sites:`).
     pub fn sites(&self) -> BTreeMap<String, Site> {
-        self.sites.clone().unwrap_or_else(|| {
-            let site = |driver| Site {
-                driver,
-                box_name: None,
-                root: None,
-            };
-            BTreeMap::from([
-                ("desktop".to_string(), site(DriverKind::Bento)),
-                ("desktop-host".to_string(), site(DriverKind::Host)),
-            ])
-        })
+        self.sites.clone().unwrap_or_default()
     }
 
-    /// The named site, or the default one.
+    /// The named site, or the default one; none configured: a word that stews can only be
+    /// branches here.
     pub fn site(&self, name: Option<&str>) -> Result<(String, Site)> {
+        if self.sites().is_empty() {
+            return Err(fail!(
+                "no site is configured (`sites:` in ~/.config/stew/config.yaml): stews are made with --backlog only"
+            ));
+        }
         let name = name
             .or(self.site.as_deref())
             .unwrap_or(DEFAULT_SITE)
@@ -155,13 +151,21 @@ mod tests {
     #[test]
     fn parses() {
         let c: Config = serde_yaml::from_str(
-            "artifacts: git@gitlab.com:a/notes.git\nsite: desktop\nextra: 1\n",
+            "artifacts: git@gitlab.com:a/notes.git\nsite: desktop\nextra: 1\nsites: {desktop: {driver: bento}}\n",
         )
         .unwrap();
         assert_eq!(c.artifacts.as_deref(), Some("git@gitlab.com:a/notes.git"));
         assert_eq!(c.site(None).unwrap().0, "desktop");
         assert_eq!(c.site(None).unwrap().1.driver, DriverKind::Bento);
         assert!(c.site(Some("nope")).is_err());
+        // no `sites:`, or none in it: no site
+        for text in ["artifacts: x\n", "sites: {}\n", "sites:\n"] {
+            let c: Config = serde_yaml::from_str(text).unwrap();
+            assert!(c.sites().is_empty(), "{text}");
+            let e = c.site(None).unwrap_err().to_string();
+            assert!(e.contains("no site is configured"), "{e}");
+            assert!(c.site(Some("bento")).is_err());
+        }
         let c: Config = serde_yaml::from_str(
             "sites:\n  h: {driver: host, root: /x}\n  d: {driver: bento, box: dev}\n  e: {driver: bento}\nsite: h\n",
         )

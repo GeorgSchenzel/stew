@@ -122,6 +122,38 @@ fn new_placed_and_backlog() {
     );
 }
 
+/// No `sites:`: no site. `new` makes backlog stews only, what places one refuses saying so
+/// (before anything is made), and status and `repo ls` work.
+#[test]
+fn no_sites_only_backlog() {
+    let w = World::without_sites();
+    let id = w.new_stew(&["--backlog", "--title", "Later"]);
+    let before = w.git(&w.notes, &["for-each-ref"]);
+    for args in [
+        &["new"][..],
+        &["new", "--site", "bento"],
+        &["up", &id],
+        &["up", &id, "--site", "bento"],
+    ] {
+        let r = w.stew(args);
+        assert_eq!(r.code, 1, "{args:?}: {}", r.stderr);
+        assert!(
+            r.stderr.contains("no site is configured"),
+            "{args:?}: {}",
+            r.stderr
+        );
+    }
+    assert_eq!(w.git(&w.notes, &["for-each-ref"]), before);
+    let r = w.ok(&["status"]);
+    assert!(
+        r.stdout.contains(&format!("backlog\n  {id}  Later\n")),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stderr.is_empty(), "{}", r.stderr);
+    w.ok(&["repo", "ls"]);
+}
+
 /// Every notes commit records the clones beside `notes/` as they are: branch and commit,
 /// no branch when detached, a clone made by hand too; with `commit -a` as well.
 #[test]
