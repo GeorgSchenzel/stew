@@ -1,6 +1,7 @@
-//! Stew ids: two random words joined by a dash (`brisk-otter`), from an embedded list of
-//! short common words, easy to say and to dictate. Lowercase, never `t<digits>` (hc's
-//! terminal ids), so an id is also the hc machine name, the cell's and the dir's name.
+//! Stew ids: an adjective and an animal joined by a dash (`brisk-otter`), easy to say and to
+//! dictate. The lists are petname's (github.com/dustinkirkland/golang-petname, Apache-2.0),
+//! keeping the words of 3 to 8 letters. Lowercase, never `t<digits>` (hc's terminal ids),
+//! so an id is also the hc machine name, the cell's and the dir's name.
 
 use std::fs::File;
 use std::io::Read;
@@ -8,18 +9,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{Result, fail};
 
-/// The words ids are made of: 3 to 8 lowercase letters each.
-const WORDS: &str = include_str!("words.txt");
+/// The words ids are made of, first an adjective, then a noun: 3 to 8 lowercase letters each.
+const ADJECTIVES: &str = include_str!("adjectives.txt");
+const NOUNS: &str = include_str!("nouns.txt");
 
 /// A fresh id.
 pub fn new_id() -> Result<String> {
-    let words: Vec<&str> = WORDS.split_whitespace().collect();
     let r = random_bytes(8)?;
-    let pick = |b: &[u8]| {
+    let pick = |list: &str, b: &[u8]| {
+        let words: Vec<&str> = list.split_whitespace().collect();
         let n = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
-        words[n % words.len()]
+        words[n % words.len()].to_string()
     };
-    Ok(format!("{}-{}", pick(&r[..4]), pick(&r[4..])))
+    Ok(format!(
+        "{}-{}",
+        pick(ADJECTIVES, &r[..4]),
+        pick(NOUNS, &r[4..])
+    ))
 }
 
 /// Checks an id given by a caller (it becomes a branch, a dir and an hc machine name).
@@ -84,15 +90,17 @@ mod tests {
 
     #[test]
     fn words() {
-        let words: Vec<&str> = WORDS.split_whitespace().collect();
-        assert!(words.len() >= 1000, "{}", words.len());
-        let unique: std::collections::BTreeSet<&str> = words.iter().copied().collect();
-        assert_eq!(unique.len(), words.len(), "a word twice");
-        for w in &words {
-            assert!(
-                (3..=8).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_lowercase()),
-                "{w}"
-            );
+        for list in [ADJECTIVES, NOUNS] {
+            let words: Vec<&str> = list.split_whitespace().collect();
+            assert!(words.len() >= 400, "{}", words.len());
+            let unique: std::collections::BTreeSet<&str> = words.iter().copied().collect();
+            assert_eq!(unique.len(), words.len(), "a word twice");
+            for w in &words {
+                assert!(
+                    (3..=8).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_lowercase()),
+                    "{w}"
+                );
+            }
         }
     }
 
@@ -102,7 +110,8 @@ mod tests {
             let id = new_id().unwrap();
             check(&id).unwrap();
             let (a, b) = id.split_once('-').unwrap();
-            assert!(WORDS.split_whitespace().any(|w| w == a) && !b.contains('-'));
+            assert!(ADJECTIVES.split_whitespace().any(|w| w == a), "{id}");
+            assert!(NOUNS.split_whitespace().any(|w| w == b), "{id}");
             assert!(looks_like(&id));
         }
         for not in [
