@@ -139,7 +139,7 @@ naming it (it could be there); an id two sites list is an error naming both.
   the editor with `jsconfig.json`) is written by herdr-app and gitignored.
 
 ## Config
-`~/.config/stew/config.yaml`: `artifacts:` (the notes repo), `transcripts:`,
+`~/.config/stew/config.yaml` (with nix: `services.stew.settings`, Install): `artifacts:` (the notes repo), `transcripts:`,
 `site:` (the default), `agent:`, `model:`, `sites:` (default `desktop: {driver: bento}`
 and `desktop-host: {driver: host}`), e.g. `{driver: bento, box: stews}`,
 `{driver: host, root: ~/projects/stews}`. Unknown keys are ignored at the top level and
@@ -164,10 +164,15 @@ inputs.stew.url = "github:GeorgSchenzel/stew";
 imports = [ inputs.stew.homeManagerModules.default ];
 services.stew.enable = true;
 services.stew.bento.enable = true;   # with bento's module imported: boxes reach the hub
+services.stew.settings = {           # config.yaml (Config, above)
+  artifacts = "git@gitlab.com:me/agent-notes.git";
+  transcripts = "git@gitlab.com:me/agent-transcripts.git";
+};
 ```
 
-The module does not write `~/.config/stew/config.yaml`: write it yourself (Config, above);
-at least `artifacts:` and `transcripts:`. On the login shell's PATH the hub needs git,
+`settings` is written to `~/.config/stew/config.yaml` as YAML, its keys as Config has
+them; at least `artifacts` and `transcripts`. Without `settings` the module writes no file
+and one written by hand is read. On the login shell's PATH the hub needs git,
 ssh and, for box sites, bento; for host stews also the agents. The options are under Nix,
 below.
 
@@ -175,7 +180,7 @@ What must outlive a reboot (with impermanence: persist it):
 
 - `~/.local/share/stew`: the notes mirror and the transcripts checkout. Both come from
   their remotes, but an export that could not be pushed waits in the checkout.
-- `~/.config/stew/config.yaml`, unless your own config generates it.
+- `~/.config/stew/config.yaml`, unless `settings` (or your own config) writes it.
 - The dirs of the host sites (default `~/projects/stews`): host stews' work is there.
 - What `host_sessions:` reads (`~/.claude/projects`, …), until the hourly export has it.
 - Box sites keep everything in bento's home; see bento's README.
@@ -183,7 +188,8 @@ What must outlive a reboot (with impermanence: persist it):
 Not needed: `~/.local/state/stew` (the two sockets; systemd makes them).
 
 ## Nix
-`homeManagerModules.default` (`services.stew.enable`): the package, hc, and the units
+`homeManagerModules.default` (`services.stew.enable`): the package, hc, `settings` as
+`~/.config/stew/config.yaml`, and the units
 (`nix/units.nix`): `stew.socket` (`%S/stew/stew.sock`, named `host`), `stew-box.socket`
 (`%S/stew/box.sock`, named after its site, `bento.site`, default `desktop`) and
 `stew.service` (both sockets), `stew-hc.service`

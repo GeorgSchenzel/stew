@@ -1,6 +1,6 @@
-# services.stew on home-manager: stew (the daemon and the CLI), hc, and the hub's units
+# services.stew on home-manager: stew (the daemon and the CLI), hc, the hub's units
 # (./units.nix): the daemon on its two sockets, the always-on hc core, and the hourly timer
-# (sessions export to the transcripts repo). The
+# (sessions export to the transcripts repo), and `settings` as stew's config.yaml. The
 # packages default to this flake's; the daemon and the core run with the PATH of the user's
 # login shell, so what host stews' agents may run is what the user may.
 # `hostSkills.enable` (off by default, on with `bento.enable`) links the stew skill and hc's
@@ -24,10 +24,26 @@ let
   cfg = config.services.stew;
   system = pkgs.stdenv.hostPlatform.system;
   supported = builtins.elem system systems;
+  yaml = pkgs.formats.yaml { };
 in
 {
   options.services.stew = {
     enable = lib.mkEnableOption "stew's hub: the daemon on its sockets, the hc core and the hourly timer";
+    settings = lib.mkOption {
+      type = yaml.type;
+      default = { };
+      example = lib.literalExpression ''
+        {
+          artifacts = "git@gitlab.com:me/agent-notes.git";
+          transcripts = "git@gitlab.com:me/agent-transcripts.git";
+        }
+      '';
+      description = ''
+        stew's config (README, Config), written to `~/.config/stew/config.yaml`, its keys as
+        stew has them. Empty (the default): no file is written, and one written by hand is
+        read.
+      '';
+    };
     package = lib.mkOption {
       type = lib.types.package;
       default = self.packages.${system}.stew;
@@ -138,6 +154,11 @@ in
           cfg.package
           cfg.hcPackage
         ];
+
+        # the daemon reads it per request: a switch applies it without a restart
+        xdg.configFile."stew/config.yaml" = lib.mkIf (cfg.settings != { }) {
+          source = yaml.generate "stew-config.yaml" cfg.settings;
+        };
 
         systemd.user = lib.mkIf supported (
           import ./units.nix {
