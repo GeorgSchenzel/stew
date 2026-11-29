@@ -46,8 +46,16 @@ impl Env {
         d
     }
 
-    /// An isolated environment: this home, this gitconfig, no XDG or stew variables.
+    /// An isolated environment: this home, this gitconfig, no XDG or stew variables, and
+    /// `stew` on PATH (the notes hook runs it).
     pub fn envs(&self, cmd: &mut Command) {
+        let stew = Path::new(env!("CARGO_BIN_EXE_stew")).parent().unwrap();
+        let own = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = [stew.to_path_buf()].into_iter();
+        cmd.env(
+            "PATH",
+            std::env::join_paths(dirs.chain(std::env::split_paths(&own))).unwrap(),
+        );
         for var in [
             "XDG_CONFIG_HOME",
             "XDG_STATE_HOME",

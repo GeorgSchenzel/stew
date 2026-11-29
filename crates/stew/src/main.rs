@@ -102,6 +102,8 @@ enum Cmd {
         #[arg(long)]
         push: bool,
     },
+    /// The pre-commit hook of a stew's notes/ clone (git runs it): stew.lock into the commit
+    Hook,
     /// The hub's daemon (systemd starts it, on its sockets; in tests, in the foreground)
     Daemon {
         /// Listen here instead of ~/.local/state/stew/stew.sock (or systemd's sockets)
@@ -147,6 +149,13 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<u8> {
     let paths = Paths::from_env()?;
     match cli.cmd {
+        Cmd::Hook => {
+            use std::os::unix::process::CommandExt;
+            let e = Command::new("sh")
+                .args(["-c", stew::inspect::LOCK, "stew"])
+                .exec();
+            Err(Error::Fail(format!("cannot run sh: {e}")))
+        }
         Cmd::Daemon { socket, box_socket } => {
             let activated = daemon::activated();
             let given = socket.is_some() || !box_socket.is_empty();

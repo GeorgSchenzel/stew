@@ -1,8 +1,8 @@
 #!/bin/sh
-# stew.lock: stew's pre-commit hook in a stew's notes/ clone (installed in its own git dir
-# and config when the stew is placed; agents use plain git), and what `down` reads for the
-# last lock, which the hub writes on the branch:
-#   (as the hook, in notes/)     writes stew.lock and adds it to the commit
+# stew.lock: what stew's pre-commit hook in a stew's notes/ clone runs (`stew hook`, which
+# runs this script as its binary has it; agents use plain git), and what `down` reads for
+# the last lock, which the hub writes on the branch:
+#   sh -c "$script" stew         as the hook, in notes/: writes stew.lock and adds it to the commit
 #   sh -c "$script" stew print   in the stew's root: the lock, on stdout
 # stew.lock is a YAML list, one entry per clone beside notes/: its name (the dir), remote
 # (origin, else its only one; as configured, before any url.<x>.insteadOf), branch (none

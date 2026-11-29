@@ -252,17 +252,8 @@ fn up_down_up_rebuilds_from_the_lock() {
     );
     assert_eq!(w.placed()[&id]["site"], "t");
 
-    // up again: placed already, only reconnected and its hook set again (a stew placed by
-    // an older stew gets this one's); elsewhere: refused
-    let hook = root.join("notes/.git/stew-hooks/pre-commit");
-    std::fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
+    // up again: placed already, only reconnected; elsewhere: refused
     w.ok(&["up", &id]);
-    assert!(
-        std::fs::read_to_string(&hook)
-            .unwrap()
-            .contains("stew.lock"),
-        "the hook is set again"
-    );
     let r = w.stew(&["up", &id, "--site", "t2"]);
     assert_ne!(r.code, 0);
     assert!(r.stderr.contains("placed on t"), "{}", r.stderr);
@@ -549,27 +540,20 @@ fn a_lock_left_staged_is_no_finding() {
 }
 
 /// A stew is placed where its place is: a dir moved to another site's root is placed there,
-/// with nothing recorded by the hub. `up` of a placed stew starts it and sets the notes hook
-/// again, leaving what is in it alone; `--site` naming another site is refused.
+/// with nothing recorded by the hub. `up` of a placed stew starts it, leaving what is in it
+/// alone; `--site` naming another site is refused.
 #[test]
 fn a_place_is_a_placed_stew() {
     let w = World::new("");
     let a = w.env.remote("a", &["main"], "main");
     let id = w.new_stew(&[a.to_str().unwrap()]);
     let root = w.root(&id);
-    w.sh(
-        &root,
-        "echo mine > notes/keep.txt && git -C notes config --unset core.hooksPath",
-    );
+    w.sh(&root, "echo mine > notes/keep.txt");
     let r = w.ok(&["up", &id]);
     assert!(r.stderr.contains("starting it on t"), "{}", r.stderr);
     assert_eq!(
         fs::read_to_string(root.join("notes/keep.txt")).unwrap(),
         "mine\n"
-    );
-    assert!(
-        w.git(&root.join("notes"), &["config", "core.hooksPath"])
-            .ends_with("stew-hooks")
     );
     let r = w.stew(&["up", &id, "--site", "t2"]);
     assert_ne!(r.code, 0);
@@ -658,73 +642,4 @@ fn repo_drop() {
     assert_eq!(subject, "stew: lock without gone");
     w.ok(&["up", &later]);
     assert!(w.root(&later).join("a/README").is_file());
-}
-
-/// clone.sh changes nothing in a place that is not this stew's: notes/ a clone of its own
-/// (not a dir inside another repo) of the notes remote on stew/<id>, each repo dir a clone
-/// of its own; anything else refuses (exit 3). Through `up` of a placed stew, that is a
-/// warning that the hook was not set again.
-#[test]
-fn clone_refuses_a_place_that_is_not_the_stews() {
-    let w = World::new("");
-    let a = w.env.remote("a", &["main"], "main");
-    let id = w.new_stew(&[a.to_str().unwrap()]);
-    let root = w.root(&id);
-    let notes = root.join("notes");
-    let url = w.git(&notes, &["remote", "get-url", "origin"]);
-    let clone = |what: &str| {
-        let mut cmd = std::process::Command::new("sh");
-        cmd.args(["-c", stew::inspect::CLONE, "stew", &url, &id, "hook"])
-            .args(["a", a.to_str().unwrap(), "", ""])
-            .current_dir(&root);
-        w.env.envs(&mut cmd);
-        let out = cmd.output().unwrap();
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(3), "{what}: {err}");
-        assert!(err.contains(what), "{what}: {err}");
-    };
-
-    // notes/ no repo, in a stews dir that is inside another repo: that repo is untouched
-    w.git(&w.stews, &["init", "-q"]);
-    let outer = fs::read_to_string(w.stews.join(".git/config")).unwrap();
-    let saved = w.env.base.join("saved-notes");
-    fs::rename(&notes, &saved).unwrap();
-    fs::create_dir(&notes).unwrap();
-    clone("notes/ is there but is not a git clone of its own");
-    let r = w.ok(&["up", &id]);
-    assert!(
-        r.stderr.contains("the notes hook was not set again")
-            && r.stderr
-                .contains("notes/ is there but is not a git clone of its own"),
-        "{}",
-        r.stderr
-    );
-    assert_eq!(
-        fs::read_to_string(w.stews.join(".git/config")).unwrap(),
-        outer
-    );
-    assert!(!w.stews.join(".git/stew-hooks").exists());
-    fs::remove_dir(&notes).unwrap();
-    fs::rename(&saved, &notes).unwrap();
-
-    // another branch; another remote; a repo dir that is no clone
-    w.sh(&notes, "git switch -qc other");
-    clone("notes/ is on other, not stew/");
-    w.sh(&notes, &format!("git switch -q stew/{id}"));
-    w.git(
-        &notes,
-        &["remote", "set-url", "origin", "/elsewhere/notes.git"],
-    );
-    clone("notes/ is a clone of '/elsewhere/notes.git'");
-    w.git(&notes, &["remote", "set-url", "origin", &url]);
-    let saved = w.env.base.join("saved-a");
-    fs::rename(root.join("a"), &saved).unwrap();
-    fs::create_dir(root.join("a")).unwrap();
-    clone("a is there but is not a git clone of its own");
-    fs::remove_dir(root.join("a")).unwrap();
-    fs::rename(&saved, root.join("a")).unwrap();
-
-    // all its own again: `up` sets the hook without a word
-    let r = w.ok(&["up", &id]);
-    assert!(!r.stderr.contains("not set again"), "{}", r.stderr);
 }

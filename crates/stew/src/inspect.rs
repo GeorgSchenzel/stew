@@ -1,6 +1,6 @@
 //! stew's code that runs where a stew lives, through the driver's `exec`: the pushed check
 //! (`scripts/inspect.sh`), the clones and the notes hook (`scripts/clone.sh`), and the lock
-//! (`scripts/lock.sh`, the hook itself).
+//! (`scripts/lock.sh`: what the hook, `stew hook`, runs, and what `down` reads).
 //!
 //! "Everything is pushed" means, in every clone and `notes/`: no uncommitted changes, no
 //! untracked files, no stash, and every local branch's tip contained in some remote ref.

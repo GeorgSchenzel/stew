@@ -275,23 +275,6 @@ impl Hub {
             let (_, driver) = self.driver(config, Some(on))?;
             progress(&format!("{id}: starting it on {on}"));
             warnings.extend(driver.start(id)?);
-            // the hook again, so a placed stew gets this stew's lock script, not the one
-            // it was placed with (clone.sh checks what is there and changes only the hook)
-            let notes_remote = normalize(config.artifacts(&self.paths)?)?;
-            match driver.exec(
-                id,
-                &sh(CLONE, &[&notes_remote, id, LOCK]),
-                None,
-                false,
-                None,
-            ) {
-                Ok(out) if out.ok() => {}
-                Ok(out) => warnings.push(format!(
-                    "the notes hook was not set again: {}",
-                    out.reason()
-                )),
-                Err(e) => warnings.push(format!("the notes hook was not set again: {e}")),
-            }
             connect(driver.as_ref(), id, &mut warnings);
             return Ok(Reply::Created {
                 id: id.to_string(),
@@ -343,7 +326,7 @@ impl Hub {
             return Err(fail!("stew {id} is on {site} already"));
         }
         let cloned = (|| -> Result<()> {
-            let mut args = vec![notes_remote.to_string(), id.to_string(), LOCK.to_string()];
+            let mut args = vec![notes_remote.to_string(), id.to_string()];
             for c in clones {
                 args.extend([
                     c.dir.clone(),
