@@ -23,8 +23,8 @@ branch holds:
 `stew.yaml` as `new` writes it: `state: active` (`backlog` with `--backlog`), then
 `title: '<title>'` and `from: <id>` only when there are ones. stew reads it leniently
 (unknown keys ignored) and never writes it again. `state:` is required: a branch whose
-`stew.yaml` does not read (no YAML mapping, no `state:`) is a warning of `status` and is
-not listed. `state` is `backlog`, `active` or
+`stew.yaml` does not read (no YAML mapping, no `state:`) is a warning of `status` (from
+a box: only its own branch's) and is not listed. `state` is `backlog`, `active` or
 `done`; a stew is blocked while a stew in its `needs` is not done.
 
 `stew.lock` is a YAML list, every value single-quoted, no `branch` when HEAD is detached:
@@ -79,8 +79,9 @@ site=path`). The host's (`~/.local/state/stew/stew.sock`) is the host CLI's and 
 (the host driver's `STEW_HUB`: the host is no sandbox) and takes every call
 (`proto::Call`). A site's (`~/.local/state/stew/box.sock`, the bento channel's host end,
 which every process in every cell reaches) reads the same request as a `proto::BoxCall`:
-`status`, `repo ls`, `new` (`--backlog`, or placed; `--start`, `--agent`, `--model`
-allowed), `up`, `repo add`, `repo drop`, `agent`. That type has no `down`, `export`, `exec`
+`status` (the whole board, but of the branches' warnings only its own stew's), `repo ls`,
+`new` (`--backlog`, or placed; `--start`, `--agent`, `--model` allowed), `up`, `repo add`,
+`repo drop`, `agent`. That type has no `down`, `export`, `exec`
 or `enter`, no `--site` and no `--force`: a request with one of them does not parse and is
 refused as not available from a box. The site is the socket's, never the caller's word:
 `new` and `up` place there, and a stew a call names must be on that site or on none

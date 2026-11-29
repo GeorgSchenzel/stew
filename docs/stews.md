@@ -36,7 +36,8 @@ from: brisk-otter        # the stew it was made from
 ```
 
 - `state:` is required. A branch whose `stew.yaml` has none, or is no YAML mapping, is a
-  warning in `stew status` and is not listed; commands on it refuse.
+  warning in `stew status` (in a box, only of its own stew's branch) and is not listed;
+  commands on it refuse.
 - A stew is **blocked** while a stew in its `needs` is not `done`.
 - Unknown keys are ignored, so the file can hold more. stew writes it once and never
   again: the state is changed by editing the file and committing.

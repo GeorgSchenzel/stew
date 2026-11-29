@@ -4,8 +4,8 @@
 //! call each), its agents (one call to hc), and whether it is blocked (a `needs` that is not
 //! done), and what a command is doing to it right now. Done stews are listed for two weeks
 //! after their last commit, and while they are placed. The board is the view every client
-//! renders as it comes (`board`): the stews by state, in order. `repo ls`: the repos stews
-//! have used, from their locks.
+//! renders as it comes (`board`): the stews by state, in order. A box's call is warned only
+//! about its own branch (`Warn`). `repo ls`: the repos stews have used, from their locks.
 
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -51,6 +51,24 @@ pub fn board(mut stews: Vec<Stew>) -> Vec<Group> {
     groups
 }
 
+/// Whose branches a status call is warned about (a `stew.yaml` or `stew.lock` that does not
+/// read): the host's, every one, each named; a box's, its caller's own (none when it runs in
+/// no stew). The sites' and the other warnings go to every caller.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Warn<'a> {
+    Every,
+    Own(Option<&'a str>),
+}
+
+impl Warn<'_> {
+    fn of(self, id: &str) -> bool {
+        match self {
+            Warn::Every => true,
+            Warn::Own(caller) => caller == Some(id),
+        }
+    }
+}
+
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -58,7 +76,7 @@ fn now() -> i64 {
 }
 
 impl Hub {
-    pub fn status(&self, config: &Config, one: Option<&str>) -> Result<Reply> {
+    pub fn status(&self, config: &Config, one: Option<&str>, warn: Warn) -> Result<Reply> {
         let mut warnings = Vec::new();
         let sites = self.sites(config);
         for (name, listed) in &sites.0 {
@@ -82,13 +100,17 @@ impl Hub {
             let meta = match b.meta() {
                 Ok(m) => m,
                 Err(e) => {
-                    warnings.push(format!("stew/{}: {e}", b.id));
+                    if warn.of(&b.id) {
+                        warnings.push(format!("stew/{}: {e}", b.id));
+                    }
                     continue;
                 }
             };
             let [_, lock, log] = b.files;
             let repos = parse_lock(lock.as_deref().unwrap_or("")).unwrap_or_else(|e| {
-                warnings.push(format!("stew/{}: {e}", b.id));
+                if warn.of(&b.id) {
+                    warnings.push(format!("stew/{}: {e}", b.id));
+                }
                 vec![]
             });
             let at = sites.find(&b.id).unwrap_or_else(|e| {

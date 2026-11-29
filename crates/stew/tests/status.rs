@@ -1,7 +1,8 @@
 //! `status` and `repo ls` on scratch remotes: the board by state, placement, blocked, done
 //! stews older than two weeks hidden, a `stew.yaml` that does not read reported, one stew in
 //! full; where a stew is placed comes from the sites (one `bento cell ls` per site, against
-//! a stand-in bento), and a site that can't be asked places nothing.
+//! a stand-in bento), and a site that can't be asked places nothing; a box is warned only about
+//! its own branch.
 
 mod common;
 
@@ -222,4 +223,69 @@ fn placement_is_what_the_sites_say() {
     assert!(r.stderr.contains("each of b and t"), "{}", r.stderr);
     let r = w.ok(&["status"]);
     assert!(r.stderr.contains("each of b and t"), "{}", r.stderr);
+}
+
+/// From a box, status warns only about the caller's own branch (a `stew.yaml` or
+/// `stew.lock` that does not read); the sites' warnings go to every caller, and the host
+/// gets every branch's, each named. The board is the same for both.
+#[test]
+fn a_box_is_warned_about_its_own_branch() {
+    let mut w = World::new("  b: {driver: bento, box: dev}\n");
+    let bin = w.env.base.join("bin");
+    script(
+        &bin.join("bento"),
+        "#!/bin/sh\ncase \"$1 $2\" in\n'cell ls') echo '[{\"name\": \"lost-cat\", \"dir\": \"/workspace/lost-cat\", \"state\": \"up\"}]' ;;\nesac\n",
+    );
+    w.path.push(bin);
+    branch(&w, "own-yak", "state: active\n", None, 0);
+    w.sh(
+        &w.env.base.join("hand/own-yak"),
+        &format!(
+            "printf 'x: [\\n' > stew.lock && git add . && git commit -qm lock && git push -q {} HEAD:refs/heads/stew/own-yak",
+            w.notes.display()
+        ),
+    );
+    branch(&w, "broken-yak", "state: [\n", None, 0);
+    branch(&w, "fine-yak", "state: backlog\n", None, 0);
+    w.start();
+    // where a process of own-yak runs: its notes/ clone
+    let cell = w.env.base.join("cell");
+    w.git(
+        &w.env.base,
+        &[
+            "clone",
+            "-q",
+            "-b",
+            "stew/own-yak",
+            w.notes.to_str().unwrap(),
+            cell.join("notes").to_str().unwrap(),
+        ],
+    );
+    let site = "site b: lost-cat looks like a stew";
+
+    let host = w.ok(&["status"]);
+    for what in [
+        "stew/own-yak: stew.lock",
+        "stew/broken-yak: stew.yaml",
+        site,
+    ] {
+        assert!(host.stderr.contains(what), "{what}: {}", host.stderr);
+    }
+    let boxed = w.stew_box(&["status"], &cell);
+    assert_eq!(boxed.code, 0, "{}", boxed.stderr);
+    assert!(
+        boxed.stderr.contains("stew/own-yak: stew.lock") && boxed.stderr.contains(site),
+        "{}",
+        boxed.stderr
+    );
+    assert!(!boxed.stderr.contains("broken-yak"), "{}", boxed.stderr);
+    assert_eq!(boxed.stdout, host.stdout);
+    // in no stew: no branch's warnings
+    let none = w.stew_box(&["status"], &w.env.base);
+    assert_eq!(none.code, 0, "{}", none.stderr);
+    assert!(
+        !none.stderr.contains("-yak:") && none.stderr.contains(site),
+        "{}",
+        none.stderr
+    );
 }

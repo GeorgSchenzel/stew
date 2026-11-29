@@ -23,6 +23,7 @@ use crate::error::{Error, Result, fail};
 use crate::mirror::{Branch, Mirror};
 use crate::paths::Paths;
 use crate::proto::{BoxCall, Call, Reply, Request, VERSION, send};
+use crate::status::Warn;
 use serde::de::DeserializeOwned;
 
 /// Which socket a connection came in on.
@@ -163,7 +164,7 @@ impl Hub {
                 here(&id)?;
                 self.agent(config, &id, agent.as_deref(), model.as_deref(), &task)
             }
-            BoxCall::Status { id } => self.status(config, id.as_deref()),
+            BoxCall::Status { id } => self.status(config, id.as_deref(), Warn::Own(caller)),
             BoxCall::RepoLs => self.repos(config),
         }
     }
@@ -205,7 +206,7 @@ impl Hub {
                 model,
                 task,
             } => self.agent(config, &id, agent.as_deref(), model.as_deref(), &task),
-            Call::Status { id } => self.status(config, id.as_deref()),
+            Call::Status { id } => self.status(config, id.as_deref(), Warn::Every),
             Call::RepoLs => self.repos(config),
             Call::Where {
                 id,
