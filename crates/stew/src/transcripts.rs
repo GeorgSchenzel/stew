@@ -9,22 +9,30 @@
 //! stew whose root it ran under. Two steps: `list` names the sessions (claude's jsonl files
 //! with their sha256, opencode's `session list`), the hub picks the ones that changed since
 //! the last export (claude: the sha256; opencode: its `updated` time), and `send` returns only
-//! those. Files are rewritten only when their bytes change. Commits come daily (the hourly
-//! timer) or at once (`down`, `export --push`), so a growing session is one new version a
-//! day.
+//! those. Commits come daily (the hourly timer) or at once (`down`, `export --push`), so a
+//! growing session is one new version a day.
 //!
 //! claude's jsonl is stored stripped (`strip_claude`): without the copies claude keeps of
-//! what it sent and got (`api-request-blob` lines, `toolUseResult`) and without images.
+//! what it sent and got (`api-request-blob` lines, `toolUseResult`) and without the data of
+//! images and documents, but those pasted into a user's own message. claude only appends to
+//! it, so a changed one is sent from where the stored part ends (`Meta::size`) and appended
+//! to it, after the stored file's first `Meta::stored_size` bytes (more there are an append
+//! cut short: dropped).
+//!
+//! `send`'s output is read as it comes and written as it is read, a claude jsonl a line at
+//! a time: neither side holds a session in memory, and what was written before a pass
+//! failed stays written.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::driver::{Driver, Output};
+use crate::driver::{Driver, Output, StdoutReader};
 use crate::error::{Result, fail};
 use crate::git::{git, git_ok, git_transfer, git_with};
 use crate::inspect::sh;
@@ -34,10 +42,9 @@ pub const EXPORT: &str = include_str!("scripts/export.sh");
 /// Where sessions that ran under no stew's root are filed.
 pub const UNASSIGNED: &str = "unassigned";
 
-/// How long listing a site's sessions may take.
-const LIST_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-/// How long sending them may take.
-const SEND_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// How long the script may send nothing (it is stopped then); listing or sending may take
+/// as long as bytes keep coming.
+const IDLE: Duration = Duration::from_secs(5 * 60);
 /// A timer run commits when the last commit is at least this old.
 const DAILY: i64 = 24 * 60 * 60;
 /// The branch the hub writes.
@@ -65,6 +72,12 @@ pub struct Meta {
     /// claude: a sub-agent of `session`, by its file's name (`agent-<id>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent: Option<String>,
+    /// claude: the source's bytes stored (whole lines): the next export sends what follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    /// claude: the stored (stripped) file's length when this was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_size: Option<u64>,
 }
 
 /// Something the export could not do, and the stew whose sessions it concerns (`None`:
@@ -98,46 +111,85 @@ pub enum Exported {
     Done(Report),
 }
 
-/// A record of the script's output: a line's tab-separated fields, with the bytes that
-/// follow it for the blob tags (`O`, `F`).
+/// A record of the script's output: a line's tab-separated fields; for the blob tags (`O`,
+/// `F`) the byte count that ends their line, as many bytes and a newline following it,
+/// read before the next record.
 #[derive(Debug, PartialEq)]
 enum Rec {
     Line(Vec<String>),
-    Blob(Vec<String>, Vec<u8>),
+    Blob(Vec<String>, u64),
 }
 
-/// Parses the script's output. It must end with `DONE` and hold nothing after it.
-fn records(out: &[u8]) -> Result<Vec<Rec>> {
+/// The script's next record; `None` at its end, `DONE`, which nothing may follow.
+fn next_rec(r: &mut dyn BufRead) -> Result<Option<Rec>> {
+    let mut line = Vec::new();
+    r.read_until(b'\n', &mut line)?;
+    if line.pop() != Some(b'\n') {
+        return Err(fail!("the export's output ends early (no DONE)"));
+    }
+    let line = String::from_utf8_lossy(&line).into_owned();
+    if line == "DONE" {
+        if !r.fill_buf()?.is_empty() {
+            return Err(fail!("unexpected output after the export's end"));
+        }
+        return Ok(None);
+    }
+    let mut fields: Vec<String> = line.split('\t').map(String::from).collect();
+    match fields[0].as_str() {
+        "O" | "F" => {
+            let n = fields
+                .pop()
+                .and_then(|n| n.parse().ok())
+                .ok_or_else(|| fail!("bad export record: {line}"))?;
+            Ok(Some(Rec::Blob(fields, n)))
+        }
+        "R" | "C" | "V" | "E" | "N" => Ok(Some(Rec::Line(fields))),
+        _ => Err(fail!("unexpected export output: {line}")),
+    }
+}
+
+/// The newline that ends a blob.
+fn blob_end(r: &mut dyn BufRead) -> Result<()> {
+    let mut nl = [0];
+    match r.read_exact(&mut nl) {
+        Ok(()) if nl == *b"\n" => Ok(()),
+        _ => Err(fail!("an export record is cut short")),
+    }
+}
+
+/// A blob's `n` bytes, in memory (small ones: lists, a sub-agent's meta).
+fn read_blob(r: &mut dyn BufRead, n: u64) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    Read::take(&mut *r, n).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != n {
+        return Err(fail!("an export record is cut short"));
+    }
+    blob_end(r)?;
+    Ok(bytes)
+}
+
+/// A record's fields, and its blob's bytes in memory.
+type Held = (Vec<String>, Option<Vec<u8>>);
+
+/// Every record, each blob's bytes in memory (`list`'s output).
+fn read_all(r: &mut dyn BufRead) -> Result<Vec<Held>> {
     let mut recs = Vec::new();
-    let mut at = 0;
-    loop {
-        let Some(len) = out[at..].iter().position(|&b| b == b'\n') else {
-            return Err(fail!("the export's output ends early (no DONE)"));
-        };
-        let line = String::from_utf8_lossy(&out[at..at + len]).into_owned();
-        at += len + 1;
-        if line == "DONE" {
-            if at != out.len() {
-                return Err(fail!("unexpected output after the export's end"));
-            }
-            return Ok(recs);
-        }
-        let mut fields: Vec<String> = line.split('\t').map(String::from).collect();
-        match fields[0].as_str() {
-            "O" | "F" => {
-                let n: usize = fields
-                    .pop()
-                    .and_then(|n| n.parse().ok())
-                    .ok_or_else(|| fail!("bad export record: {line}"))?;
-                if out.len() < at + n + 1 || out[at + n] != b'\n' {
-                    return Err(fail!("an export record is cut short: {line}"));
-                }
-                recs.push(Rec::Blob(fields, out[at..at + n].to_vec()));
-                at += n + 1;
-            }
-            "R" | "C" | "V" | "E" | "N" => recs.push(Rec::Line(fields)),
-            _ => return Err(fail!("unexpected export output: {line}")),
-        }
+    while let Some(rec) = next_rec(r)? {
+        recs.push(match rec {
+            Rec::Line(f) => (f, None),
+            Rec::Blob(f, n) => (f, Some(read_blob(r, n)?)),
+        });
+    }
+    Ok(recs)
+}
+
+/// A run's outcome: what failed, the reading of its output or the command.
+fn ran(what: &str, out: &Output, read: Result<()>) -> Result<()> {
+    match (out.ok(), read) {
+        (true, Ok(())) => Ok(()),
+        (true, Err(e)) => Err(fail!("{what} failed: {e}")),
+        (false, Ok(())) => Err(fail!("{what} failed: {}", out.reason())),
+        (false, Err(e)) => Err(fail!("{what} failed: {e}; {}", out.reason())),
     }
 }
 
@@ -178,24 +230,30 @@ pub fn iso(ms: i64) -> String {
     )
 }
 
-/// claude's jsonl: its version (the last one named) and first and last timestamps.
-fn claude_facts(content: &[u8]) -> (Option<String>, Option<String>, Option<String>) {
-    let (mut version, mut first, mut last) = (None, None, None);
-    for line in content.split(|&b| b == b'\n') {
+/// What claude's jsonl tells of itself, read a line at a time: its version (the last one
+/// named) and first and last timestamps.
+#[derive(Debug, Default, PartialEq)]
+struct Facts {
+    version: Option<String>,
+    created: Option<String>,
+    updated: Option<String>,
+}
+
+impl Facts {
+    fn add(&mut self, line: &[u8]) {
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
-            continue;
+            return;
         };
         if let Some(s) = v.get("version").and_then(Value::as_str) {
-            version = Some(s.to_string());
+            self.version = Some(s.to_string());
         }
         if let Some(s) = v.get("timestamp").and_then(Value::as_str) {
-            if first.is_none() {
-                first = Some(s.to_string());
+            if self.created.is_none() {
+                self.created = Some(s.to_string());
             }
-            last = Some(s.to_string());
+            self.updated = Some(s.to_string());
         }
     }
-    (version, first, last)
 }
 
 /// A JSON value with its objects' keys in order (serde_json's `Value` sorts them).
@@ -287,29 +345,63 @@ impl Node {
         })
     }
 
-    /// Replaces every image's data (`{"type":"base64","data":…}`) with what it was; true
-    /// when one was.
+    fn is(&self, key: &str, value: &str) -> bool {
+        self.get(key).and_then(Value::as_str) == Some(value)
+    }
+
+    /// Replaces every image's or document's data (`{"type":"base64","data":…}`) with its
+    /// size; true when one was.
     fn drop_images(&mut self) -> bool {
-        let image = self.get("type").and_then(Value::as_str) == Some("base64");
+        let base64 = self.is("type", "base64");
         match self {
-            Node::Obj(entries) if image => {
-                for (k, v) in entries.iter_mut() {
-                    if let Node::Leaf(Value::String(s)) = v
-                        && k == "data"
-                        && !dropped(s)
-                    {
-                        *v = Node::Leaf(format!("<{} bytes dropped>", s.len()).into());
-                        return true;
+            Node::Obj(entries) => entries.iter_mut().fold(false, |any, (k, v)| {
+                let size = match v {
+                    Node::Leaf(Value::String(s)) if base64 && k == "data" && !dropped(s) => {
+                        Some(s.len())
                     }
+                    _ => None,
+                };
+                match size {
+                    Some(n) => *v = Node::Leaf(format!("<{n} bytes dropped>").into()),
+                    None => return v.drop_images() | any,
                 }
-                false
-            }
-            Node::Obj(entries) => entries
-                .iter_mut()
-                .fold(false, |any, (_, v)| v.drop_images() | any),
+                true
+            }),
             Node::Arr(items) => items.iter_mut().fold(false, |any, v| v.drop_images() | any),
             Node::Leaf(_) => false,
         }
+    }
+
+    /// `drop_images` on a user's own message (`"type":"user"`, not claude's `isMeta`) but
+    /// the images pasted in it (`message.content`'s own `"type":"image"` items).
+    fn drop_unpasted(&mut self) -> bool {
+        let own = self.is("type", "user") && self.get("isMeta") != Some(&Value::Bool(true));
+        if !own {
+            return self.drop_images();
+        }
+        let Node::Obj(entries) = self else {
+            return false;
+        };
+        let mut changed = false;
+        for (k, v) in entries.iter_mut() {
+            changed |= match v {
+                Node::Obj(message) if k == "message" => {
+                    let mut changed = false;
+                    for (k, v) in message.iter_mut() {
+                        changed |= match v {
+                            Node::Arr(items) if k == "content" => items
+                                .iter_mut()
+                                .filter(|i| !i.is("type", "image"))
+                                .fold(false, |any, i| i.drop_images() | any),
+                            _ => v.drop_images(),
+                        };
+                    }
+                    changed
+                }
+                _ => v.drop_images(),
+            };
+        }
+        changed
     }
 }
 
@@ -321,9 +413,9 @@ fn dropped(data: &str) -> bool {
 }
 
 /// claude's jsonl as stored: `api-request-blob` lines dropped, `toolUseResult` (a second
-/// copy of each tool result) removed, every image's data replaced by its size; the rest
-/// (every other line, those that are not JSON) as it is, in order. Stripping again changes
-/// nothing.
+/// copy of each tool result) removed, every image's and document's data replaced by its
+/// size but that of images pasted in a user's own message; the rest (every other line,
+/// those that are not JSON) as it is, in order. Stripping again changes nothing.
 pub fn strip_claude(content: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(content.len());
     let mut lines = content.split(|&b| b == b'\n').peekable();
@@ -359,7 +451,7 @@ fn strip_line(line: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
         entries.retain(|(k, _)| k != "toolUseResult");
         changed = entries.len() != n;
     }
-    changed |= node.drop_images();
+    changed |= node.drop_unpasted();
     if !changed {
         return Some(line.into());
     }
@@ -437,8 +529,9 @@ fn unassigned(machine: &str, dir: &str, project: Option<&str>) -> Filed {
 /// How a pass files a session: by the base it ran in, the session's dir and its project.
 type Filing<'a> = dyn Fn(&str, &str, Option<&str>) -> Option<Filed> + 'a;
 
-/// How a pass runs the script: argv, stdin, timeout.
-type Runner<'a> = dyn Fn(&[String], Option<&[u8]>, Duration) -> Result<Option<Output>> + 'a;
+/// How a pass runs the script: argv, stdin, what reads its stdout (see `Driver::exec_site`).
+type Runner<'a> = dyn Fn(&[String], Option<&[u8]>, &mut StdoutReader) -> Result<Option<(Output, Result<()>)>>
+    + 'a;
 
 /// An opencode session found in a list.
 struct OcSession {
@@ -488,6 +581,93 @@ fn claude_key(file: &str) -> Option<(String, String, Option<String>, String)> {
         sub.map(String::from),
         key,
     ))
+}
+
+/// Where a file of the checkout is written before it replaces `path` (its dir made).
+fn tmp_for(path: &Path) -> Result<PathBuf> {
+    let dir = path.parent().ok_or_else(|| fail!("bad transcript path"))?;
+    fs::create_dir_all(dir)?;
+    let file = path.file_name().unwrap_or_default().to_string_lossy();
+    Ok(dir.join(format!(".{file}.tmp")))
+}
+
+/// What `store_claude` stored.
+struct Stored {
+    /// The source's bytes stored: its whole lines.
+    whole: u64,
+    /// Their bytes as stored (stripped).
+    written: u64,
+    facts: Facts,
+}
+
+/// Stores a claude record's `n` bytes from `r` at `path`, stripped a line at a time: after
+/// the stored file's first `after` bytes (the part they follow), else in its place. A last
+/// line without its newline is still being written: left for the next export.
+fn store_claude(path: &Path, after: Option<u64>, n: u64, r: &mut dyn BufRead) -> Result<Stored> {
+    let tmp = tmp_for(path)?;
+    let res = match after {
+        Some(len) => fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .map_err(Into::into)
+            .and_then(|mut f| {
+                f.set_len(len)?;
+                f.seek(SeekFrom::End(0))?;
+                strip_into(f, n, r)
+            }),
+        None => fs::File::create(&tmp)
+            .map_err(Into::into)
+            .and_then(|f| strip_into(f, n, r))
+            .and_then(|s| Ok(fs::rename(&tmp, path).map(|()| s)?)),
+    };
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
+
+fn strip_into(file: fs::File, n: u64, r: &mut dyn BufRead) -> Result<Stored> {
+    let mut out = BufWriter::new(file);
+    let mut s = Stored {
+        whole: 0,
+        written: 0,
+        facts: Facts::default(),
+    };
+    let mut blob = Read::take(&mut *r, n);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if blob.read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+        let Some(text) = line.strip_suffix(b"\n") else {
+            continue;
+        };
+        s.whole += line.len() as u64;
+        if let Some(text) = strip_line(text) {
+            s.facts.add(&text);
+            out.write_all(&text)?;
+            out.write_all(b"\n")?;
+            s.written += text.len() as u64 + 1;
+        }
+    }
+    if blob.limit() > 0 {
+        return Err(fail!("an export record is cut short"));
+    }
+    blob_end(r)?;
+    out.flush()?;
+    Ok(s)
+}
+
+/// Writes a blob's `n` bytes from `r` to `path` as they come.
+fn copy_blob(path: &Path, n: u64, r: &mut dyn BufRead) -> Result<()> {
+    let mut out = BufWriter::new(fs::File::create(path)?);
+    if std::io::copy(&mut Read::take(&mut *r, n), &mut out)? != n {
+        return Err(fail!("an export record is cut short"));
+    }
+    blob_end(r)?;
+    out.flush()?;
+    Ok(())
 }
 
 pub struct Transcripts {
@@ -544,10 +724,7 @@ impl Transcripts {
         if fs::read(&path).is_ok_and(|old| old == content) {
             return Ok(false);
         }
-        let dir = path.parent().ok_or_else(|| fail!("bad transcript path"))?;
-        fs::create_dir_all(dir)?;
-        let file = path.file_name().unwrap_or_default().to_string_lossy();
-        let tmp = dir.join(format!(".{file}.tmp"));
+        let tmp = tmp_for(&path)?;
         fs::write(&tmp, content)?;
         fs::rename(&tmp, &path)?;
         Ok(true)
@@ -645,8 +822,8 @@ pub fn export(
 ) -> Result<Exported> {
     let all = driver.sandbox();
     let scope = if all { "all" } else { "base" };
-    let run = |argv: &[String], stdin: Option<&[u8]>, timeout: Duration| {
-        driver.exec_site(argv, stdin, no_start, Some(timeout))
+    let run = |argv: &[String], stdin: Option<&[u8]>, read: &mut StdoutReader| {
+        driver.exec_site(argv, stdin, no_start, Some(IDLE), read)
     };
     let filing = |base: &str, dir: &str, project: Option<&str>| {
         site_filing(base, dir, all, machine, project)
@@ -666,18 +843,13 @@ pub fn export_host(
     machine: &str,
     sites: &[(String, String)],
 ) -> Result<Report> {
-    let run = |argv: &[String], stdin: Option<&[u8]>, timeout: Duration| {
+    let run = |argv: &[String], stdin: Option<&[u8]>, read: &mut StdoutReader| {
         let launch = crate::driver::Launch {
             argv: argv.to_vec(),
             cwd: Some(PathBuf::from("/")),
             env: vec![],
         };
-        let (code, stdout, stderr) = crate::driver::run(&launch, stdin, Some(timeout))?;
-        Ok(Some(Output {
-            code,
-            stdout,
-            stderr,
-        }))
+        crate::driver::run_stream(&launch, stdin, Some(IDLE), read).map(Some)
     };
     let filing = |_: &str, dir: &str, project: Option<&str>| {
         for (site, base) in sites {
@@ -724,20 +896,23 @@ fn pass(
         (!dir.is_empty())
             .then(|| filing(base, dir, None).map_or(UNASSIGNED.to_string(), |f| f.stew))
     };
-    let Some(out) = run(&sh(EXPORT, list_args), None, LIST_TIMEOUT)? else {
+    let mut listed = Vec::new();
+    let Some((out, read)) = run(&sh(EXPORT, list_args), None, &mut |r| {
+        listed = read_all(r)?;
+        Ok(())
+    })?
+    else {
         return Ok(Exported::NotRunning);
     };
-    if !out.ok() {
-        return Err(fail!("listing its sessions failed: {}", out.reason()));
-    }
+    ran("listing its sessions", &out, read)?;
     let mut report = Report::default();
     let mut base = None;
     let mut oc_version = None;
     let mut claude: Vec<ClaudeSession> = Vec::new();
     let mut lists: Vec<(String, Vec<u8>)> = Vec::new();
-    for rec in records(&out.stdout)? {
-        match rec {
-            Rec::Line(f) => match f[0].as_str() {
+    for (f, blob) in listed {
+        match blob {
+            None => match f[0].as_str() {
                 "R" if f.len() == 2 => base = Some(f[1].clone()),
                 "V" if f.len() == 3 && f[1] == "opencode" => {
                     oc_version = Some(f[2].trim().to_string()).filter(|v| !v.is_empty())
@@ -769,6 +944,8 @@ fn pass(
                             updated: None,
                             sha256: Some(f[2].clone()),
                             subagent,
+                            size: None,
+                            stored_size: None,
                         },
                     });
                 }
@@ -778,8 +955,8 @@ fn pass(
                 }),
                 _ => return Err(fail!("bad export line: {}", f.join("\t"))),
             },
-            Rec::Blob(f, bytes) if f[0] == "O" && f.len() == 2 => lists.push((f[1].clone(), bytes)),
-            Rec::Blob(f, _) => return Err(fail!("bad export record: {}", f.join("\t"))),
+            Some(bytes) if f[0] == "O" && f.len() == 2 => lists.push((f[1].clone(), bytes)),
+            Some(_) => return Err(fail!("bad export record: {}", f.join("\t"))),
         }
     }
     let base = base.ok_or_else(|| fail!("the export named no base"))?;
@@ -835,6 +1012,8 @@ fn pass(
                     updated: oc_time(&s, "updated"),
                     sha256: None,
                     subagent: None,
+                    size: None,
+                    stored_size: None,
                 },
             });
         }
@@ -843,7 +1022,7 @@ fn pass(
 
     // what changed since the last export
     let mut wanted = String::new();
-    let mut by_file: BTreeMap<String, (String, String, Meta)> = BTreeMap::new();
+    let mut by_file: BTreeMap<String, (String, String, Meta, Option<Meta>)> = BTreeMap::new();
     for c in claude {
         let had = tr.meta(&c.folder, &c.key);
         let content = tr.path(&c.folder, &format!("{}.jsonl", c.key));
@@ -852,8 +1031,18 @@ fn pass(
         {
             continue;
         }
-        wanted.push_str(&format!("C\t{}\n", c.file));
-        by_file.insert(c.file, (c.folder, c.key, c.meta));
+        // from where the stored part ends, if the stored file has it
+        let from = had
+            .as_ref()
+            .filter(|m| {
+                m.stored_size.is_some_and(|n| {
+                    fs::metadata(&content).is_ok_and(|f| f.is_file() && f.len() >= n)
+                })
+            })
+            .and_then(|m| m.size)
+            .unwrap_or(0);
+        wanted.push_str(&format!("C\t{}\t{from}\n", c.file));
+        by_file.insert(c.file, (c.folder, c.key, c.meta, had));
     }
     let mut by_id: BTreeMap<String, (String, Meta)> = BTreeMap::new();
     for (sid, s) in oc {
@@ -873,78 +1062,118 @@ fn pass(
     let stew_of = |key: &str| {
         by_file
             .get(key)
-            .map(|(_, _, m)| m.stew.clone())
+            .map(|(_, _, m, _)| m.stew.clone())
             .or_else(|| by_id.get(key).map(|(_, m)| m.stew.clone()))
     };
-    let out = run(
-        &sh(EXPORT, &["send"]),
-        Some(wanted.as_bytes()),
-        SEND_TIMEOUT,
-    )?
-    .ok_or_else(|| fail!("sending its sessions failed: the site stopped meanwhile"))?;
-    if !out.ok() {
-        return Err(fail!("sending its sessions failed: {}", out.reason()));
-    }
-    let recs = records(&out.stdout)?;
-    let _lock = lock.lock().unwrap_or_else(|p| p.into_inner());
     // what was sent, or said not to be
     let mut answered = BTreeSet::new();
-    for rec in recs {
-        match rec {
-            Rec::Line(f) if f[0] == "E" && f.len() >= 3 => report.problems.push(Problem {
-                stew: concerns(&base, &f[1]),
-                text: f[2..].join(" "),
-            }),
-            Rec::Line(f) if f[0] == "N" && f.len() == 3 => {
-                report.problems.push(Problem {
-                    stew: stew_of(&f[1]),
-                    text: format!("{} not sent: {}", f[1], f[2]),
-                });
-                answered.insert(f[1].clone());
-            }
-            Rec::Blob(f, bytes) if f.len() == 3 && f[0] == "F" && f[1] == "C" => {
-                let Some((folder, key, mut meta)) = by_file.get(&f[2]).cloned() else {
-                    return Err(fail!("the export sent {}, which was not asked for", f[2]));
-                };
-                let (version, created, updated) = claude_facts(&bytes);
-                meta.version = version;
-                meta.created = created;
-                meta.updated = updated;
-                let stored = strip_claude(&bytes);
-                report.written += usize::from(tr.put(&folder, &format!("{key}.jsonl"), &stored)?);
-                report.written += usize::from(tr.put_meta(&folder, &key, &meta)?);
-                answered.insert(f[2].clone());
-            }
-            // a sub-agent's own meta from claude, beside our metadata
-            Rec::Blob(f, bytes) if f.len() == 3 && f[0] == "F" && f[1] == "M" => {
-                let Some((folder, key, _)) = by_file.get(&f[2]) else {
-                    return Err(fail!("the export sent {}, which was not asked for", f[2]));
-                };
-                report.written +=
-                    usize::from(tr.put(folder, &format!("{key}.claude-meta.json"), &bytes)?);
-            }
-            Rec::Blob(f, bytes) if f.len() == 3 && f[0] == "F" && f[1] == "O" => {
-                let Some((folder, meta)) = by_id.get(&f[2]) else {
-                    return Err(fail!(
-                        "the export sent opencode session {}, which was not asked for",
-                        f[2]
-                    ));
-                };
-                answered.insert(f[2].clone());
-                if serde_json::from_slice::<Value>(&bytes).is_err() {
+    let mut read = |r: &mut dyn BufRead| -> Result<()> {
+        while let Some(rec) = next_rec(r)? {
+            // a record at a time, written as it is read
+            let _lock = lock.lock().unwrap_or_else(|p| p.into_inner());
+            match rec {
+                Rec::Line(f) if f[0] == "E" && f.len() >= 3 => report.problems.push(Problem {
+                    stew: concerns(&base, &f[1]),
+                    text: f[2..].join(" "),
+                }),
+                Rec::Line(f) if f[0] == "N" && f.len() == 3 => {
                     report.problems.push(Problem {
-                        stew: Some(meta.stew.clone()),
-                        text: format!("opencode session export {}: not JSON", f[2]),
+                        stew: stew_of(&f[1]),
+                        text: format!("{} not sent: {}", f[1], f[2]),
                     });
-                    continue;
+                    answered.insert(f[1].clone());
                 }
-                let key = format!("opencode-{}", meta.session);
-                report.written += usize::from(tr.put(folder, &format!("{key}.json"), &bytes)?);
-                report.written += usize::from(tr.put_meta(folder, &key, meta)?);
+                Rec::Blob(f, n) if f.len() == 4 && f[0] == "F" && f[1] == "C" => {
+                    let Some((folder, key, mut meta, had)) = by_file.get(&f[2]).cloned() else {
+                        return Err(fail!("the export sent {}, which was not asked for", f[2]));
+                    };
+                    let from: u64 = f[3]
+                        .parse()
+                        .map_err(|_| fail!("bad export record: {}", f.join("\t")))?;
+                    // what follows the stored part, or all of it
+                    let after = match had.filter(|_| from > 0) {
+                        Some(had) if had.size == Some(from) && had.stored_size.is_some() => {
+                            Some(had)
+                        }
+                        _ if from > 0 => {
+                            return Err(fail!("the export sent {} from {from}, not asked", f[2]));
+                        }
+                        _ => None,
+                    };
+                    let path = tr.path(&folder, &format!("{key}.jsonl"));
+                    let stored = after.as_ref().and_then(|h| h.stored_size);
+                    let s = store_claude(&path, stored, n, r)?;
+                    match after {
+                        Some(had) => {
+                            meta.version = s.facts.version.or(had.version);
+                            meta.created = had.created.or(s.facts.created);
+                            meta.updated = s.facts.updated.or(had.updated);
+                        }
+                        None => {
+                            meta.version = s.facts.version;
+                            meta.created = s.facts.created;
+                            meta.updated = s.facts.updated;
+                        }
+                    }
+                    meta.size = Some(from + s.whole);
+                    meta.stored_size = Some(stored.unwrap_or(0) + s.written);
+                    // a line still being written: sent the next time, changed or not
+                    if s.whole < n {
+                        meta.sha256 = None;
+                    }
+                    report.written += usize::from(stored.is_none() || s.written > 0);
+                    report.written += usize::from(tr.put_meta(&folder, &key, &meta)?);
+                    answered.insert(f[2].clone());
+                }
+                // a sub-agent's own meta from claude, beside our metadata
+                Rec::Blob(f, n) if f.len() == 3 && f[0] == "F" && f[1] == "M" => {
+                    let Some((folder, key, _, _)) = by_file.get(&f[2]) else {
+                        return Err(fail!("the export sent {}, which was not asked for", f[2]));
+                    };
+                    let bytes = read_blob(r, n)?;
+                    report.written +=
+                        usize::from(tr.put(folder, &format!("{key}.claude-meta.json"), &bytes)?);
+                }
+                Rec::Blob(f, n) if f.len() == 3 && f[0] == "F" && f[1] == "O" => {
+                    let Some((folder, meta)) = by_id.get(&f[2]) else {
+                        return Err(fail!(
+                            "the export sent opencode session {}, which was not asked for",
+                            f[2]
+                        ));
+                    };
+                    answered.insert(f[2].clone());
+                    let key = format!("opencode-{}", meta.session);
+                    let path = tr.path(folder, &format!("{key}.json"));
+                    let tmp = tmp_for(&path)?;
+                    if let Err(e) = copy_blob(&tmp, n, r) {
+                        let _ = fs::remove_file(&tmp);
+                        return Err(e);
+                    }
+                    // JSON, checked as it is read: nothing of it kept
+                    let json = fs::File::open(&tmp).is_ok_and(|f| {
+                        serde_json::from_reader::<_, serde::de::IgnoredAny>(BufReader::new(f))
+                            .is_ok()
+                    });
+                    if !json {
+                        let _ = fs::remove_file(&tmp);
+                        report.problems.push(Problem {
+                            stew: Some(meta.stew.clone()),
+                            text: format!("opencode session export {}: not JSON", f[2]),
+                        });
+                        continue;
+                    }
+                    fs::rename(&tmp, &path)?;
+                    report.written += 1;
+                    report.written += usize::from(tr.put_meta(folder, &key, meta)?);
+                }
+                _ => return Err(fail!("bad export record from send")),
             }
-            _ => return Err(fail!("bad export record from send")),
         }
-    }
+        Ok(())
+    };
+    let (out, read) = run(&sh(EXPORT, &["send"]), Some(wanted.as_bytes()), &mut read)?
+        .ok_or_else(|| fail!("sending its sessions failed: the site stopped meanwhile"))?;
+    ran("sending its sessions", &out, read)?;
     for missing in by_file.keys().chain(by_id.keys()) {
         if !answered.contains(missing) {
             report.problems.push(Problem {
@@ -960,32 +1189,25 @@ fn pass(
 mod tests {
     use super::*;
 
+    fn records(out: &[u8]) -> Result<Vec<Held>> {
+        read_all(&mut &out[..])
+    }
+
     #[test]
     fn parses_records() {
-        let out = b"R\t/w\nO\t.\t3\n[1]\nC\t/h/a.jsonl\tab\t/w\nF\tC\t/h/a.jsonl\t2\n{}\nN\tses_1\tgone\nDONE\n";
+        let v = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let out = b"R\t/w\nO\t.\t3\n[1]\nC\t/h/a.jsonl\tab\t/w\nF\tC\t/h/a.jsonl\t0\t2\n{}\nN\tses_1\tgone\nDONE\n";
         let r = records(out).unwrap();
         assert_eq!(r.len(), 5);
-        assert_eq!(
-            r[4],
-            Rec::Line(vec!["N".into(), "ses_1".into(), "gone".into()])
-        );
-        assert_eq!(
-            r[1],
-            Rec::Blob(vec!["O".into(), ".".into()], b"[1]".to_vec())
-        );
+        assert_eq!(r[4], (v(&["N", "ses_1", "gone"]), None));
+        assert_eq!(r[1], (v(&["O", "."]), Some(b"[1]".to_vec())));
         assert_eq!(
             r[3],
-            Rec::Blob(
-                vec!["F".into(), "C".into(), "/h/a.jsonl".into()],
-                b"{}".to_vec()
-            )
+            (v(&["F", "C", "/h/a.jsonl", "0"]), Some(b"{}".to_vec()))
         );
         // a blob may hold newlines and DONE lines
         let r = records(b"O\t.\t6\nDONE\n\n\nDONE\n").unwrap();
-        assert_eq!(
-            r[0],
-            Rec::Blob(vec!["O".into(), ".".into()], b"DONE\n\n".to_vec())
-        );
+        assert_eq!(r[0], (v(&["O", "."]), Some(b"DONE\n\n".to_vec())));
         for bad in [
             &b""[..],
             b"R\t/w\n",
@@ -993,10 +1215,54 @@ mod tests {
             b"O\t.\t9\n[1]\nDONE\n",
             b"O\t.\t1\n[1]\nDONE\n",
             b"O\t.\tx\n[\nDONE\n",
+            b"O\t.\t3\n[1]",
             b"what\nDONE\n",
         ] {
             assert!(records(bad).is_err(), "{:?}", String::from_utf8_lossy(bad));
         }
+    }
+
+    #[test]
+    fn stores_claude_a_line_at_a_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a/claude-s.jsonl");
+        let store = |after, blob: &[u8]| {
+            let mut out = blob.to_vec();
+            out.extend_from_slice(b"\nDONE\n");
+            let mut r = &out[..];
+            let s = store_claude(&path, after, blob.len() as u64, &mut r);
+            s.map(|s| (s.whole, s.written, s.facts, r.len()))
+        };
+        let line = |t: &str| format!("{{\"timestamp\":\"{t}\",\"toolUseResult\":1}}\n");
+        let stripped = |t: &str| format!("{{\"timestamp\":\"{t}\"}}\n");
+        // in its place; a last line without its newline waits
+        let first = format!("{}{}{{\"part", line("t1"), line("t2"));
+        let (whole, written, facts, left) = store(None, first.as_bytes()).unwrap();
+        assert_eq!((whole, left), ((line("t1").len() * 2) as u64, 5));
+        let both = stripped("t1") + &stripped("t2");
+        assert_eq!(written, both.len() as u64);
+        assert_eq!(fs::read_to_string(&path).unwrap(), both);
+        assert_eq!(
+            (facts.created.as_deref(), facts.updated.as_deref()),
+            (Some("t1"), Some("t2"))
+        );
+        // after the stored part, what a write cut short left beyond it dropped
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(b"{\"half").unwrap();
+        let (_, written, facts, _) = store(Some(both.len() as u64), line("t3").as_bytes()).unwrap();
+        assert_eq!(written, stripped("t3").len() as u64);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            both.clone() + &stripped("t3")
+        );
+        assert_eq!(facts.created.as_deref(), Some("t3"));
+        // cut short: an error, the stored file as it was
+        let before = fs::read(&path).unwrap();
+        let t4 = line("t4");
+        let mut r = &t4.as_bytes()[..5];
+        assert!(store_claude(&path, None, 40, &mut r).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(!tmp.path().join("a/.claude-s.jsonl.tmp").exists());
     }
 
     #[test]
@@ -1054,11 +1320,21 @@ mod tests {
             Some("1970-01-01T00:00:00.000Z")
         );
         assert_eq!(oc_time(&v, "updated").as_deref(), Some("x"));
-        let (v, a, b) = claude_facts(
-            b"{\"type\":\"summary\"}\nnot json\n{\"version\":\"1\",\"timestamp\":\"t1\"}\n{\"version\":\"2\",\"timestamp\":\"t2\"}\n",
-        );
+        let mut facts = Facts::default();
+        for line in [
+            &b"{\"type\":\"summary\"}"[..],
+            b"not json",
+            b"{\"version\":\"1\",\"timestamp\":\"t1\"}",
+            b"{\"version\":\"2\",\"timestamp\":\"t2\"}",
+        ] {
+            facts.add(line);
+        }
         assert_eq!(
-            (v.as_deref(), a.as_deref(), b.as_deref()),
+            (
+                facts.version.as_deref(),
+                facts.created.as_deref(),
+                facts.updated.as_deref()
+            ),
             (Some("2"), Some("t1"), Some("t2"))
         );
     }
@@ -1107,9 +1383,51 @@ mod tests {
             s("{\"a\":1}\n{\"type\":\"api-request-blob\"}"),
             "{\"a\":1}\n"
         );
-        // what claude_facts reads survives
+        // what Facts reads survives
         let line = r#"{"type":"assistant","version":"2.0.1","timestamp":"t","toolUseResult":{}}"#;
-        let (v, a, _) = claude_facts(&strip_claude(line.as_bytes()));
-        assert_eq!((v.as_deref(), a.as_deref()), (Some("2.0.1"), Some("t")));
+        let mut facts = Facts::default();
+        facts.add(&strip_claude(line.as_bytes()));
+        assert_eq!(
+            (facts.version.as_deref(), facts.created.as_deref()),
+            (Some("2.0.1"), Some("t"))
+        );
+    }
+
+    #[test]
+    fn keeps_images_pasted_by_the_user() {
+        let s = |text: &str| String::from_utf8(strip_claude(text.as_bytes())).unwrap();
+        let img = r#"{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0K"}}"#;
+        let gone = img.replace("iVBORw0K", "<8 bytes dropped>");
+        let pdf = r#"{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"JVBERi0x"}}"#;
+        let pdf_gone = pdf.replace("JVBERi0x", "<8 bytes dropped>");
+        let user = |content: &str| {
+            format!(r#"{{"type":"user","message":{{"role":"user","content":[{content}]}}}}"#)
+        };
+        // pasted in a user's message: kept; a pasted PDF, or one in a tool result: not
+        let pasted = user(&format!(r#"{{"type":"text","text":"look"}},{img}"#));
+        assert_eq!(s(&pasted), pasted);
+        assert_eq!(s(&user(pdf)), user(&pdf_gone));
+        let result = |i: &str| format!(r#"{{"type":"tool_result","content":[{i}]}}"#);
+        assert_eq!(
+            s(&user(&format!("{img},{}", result(img)))),
+            user(&format!("{img},{}", result(&gone)))
+        );
+        // claude's own (isMeta), an assistant's, progress lines: dropped
+        let meta = format!(
+            r#"{{"type":"user","isMeta":true,"message":{{"role":"user","content":[{img}]}}}}"#
+        );
+        assert_eq!(s(&meta), meta.replace("iVBORw0K", "<8 bytes dropped>"));
+        for t in ["assistant", "progress"] {
+            let line = format!(r#"{{"type":"{t}","message":{{"content":[{img}]}}}}"#);
+            assert_eq!(s(&line), line.replace("iVBORw0K", "<8 bytes dropped>"));
+        }
+        // base64 whose data is no string: what it holds is still looked at
+        assert_eq!(
+            s(r#"{"type":"base64","data":123,"nested":{"type":"base64","data":"abc"}}"#),
+            r#"{"type":"base64","data":123,"nested":{"type":"base64","data":"<3 bytes dropped>"}}"#
+        );
+        // and again: nothing changes
+        let all = format!("{pasted}\n{meta}\n{}\n", user(pdf));
+        assert_eq!(s(&s(&all)), s(&all));
     }
 }

@@ -138,8 +138,11 @@ naming it (it could be there); an id two sites list is an error naming both.
   once. Claude's sub-agents (`<session>/subagents/<agent>.jsonl`) go to
   `<id>/claude-<session>/subagents/<agent>.jsonl`, with our `.meta.json` and claude's own as
   `.claude-meta.json`; tool outputs (`tool-results/`) never. claude's jsonl is stored
-  stripped (`strip_claude`: no `api-request-blob` lines, no `toolUseResult`, no image
-  data); the `sha256` in its `.meta.json` is the source file's.
+  stripped (`strip_claude`: no `api-request-blob` lines, no `toolUseResult`, no image or
+  document data but images pasted into a user's message); the `sha256` in its `.meta.json`
+  is the source file's. A changed one is sent from `size` (the source's bytes stored) and
+  appended after `stored_size`; `send`'s output is streamed (`driver::run_stream`, stopped
+  after 5 minutes without a byte) and written as it comes, a line at a time.
 - `skills/`: the stew skill and hc's stub, in the package (`share/stew/skills`); the
   module links them into the host's skills dirs (`hostSkills`), and a box gets a copy of
   the host's skills dir at each boot (`bento.skillsFrom`): what the host's agent has, the

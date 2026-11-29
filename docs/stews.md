@@ -141,10 +141,15 @@ the config, default its hostname), and `<node>/<site>` a site's full name.
 
 claude's jsonl is stored stripped, on the hub: `api-request-blob` lines (copies of what
 claude sent) are dropped, `toolUseResult` (a second copy of each tool result) is removed,
-and every image's data is replaced by its size (`<N bytes dropped>`); messages, thinking,
-tool calls, tool results' text and every other line stay, in order. The `sha256` in its
-`.meta.json` is the source file's, not the stored one's: it is what tells a changed
-session. opencode's sessions are stored as exported.
+and the data of images and documents (PDFs) is replaced by its size (`<N bytes dropped>`),
+but that of images pasted into a user's own message; messages, thinking, tool calls, tool
+results' text and every other line stay, in order. The `sha256` in its `.meta.json` is the
+source file's, not the stored one's: it is what tells a changed session. claude only
+appends, so a changed session is sent from where the stored part ends (`size`: the source's
+bytes stored, whole lines) and appended after the stored file's first `stored_size` bytes; a
+line still being written waits for the next export. Nothing is held in memory or copied on
+the way: the site reads the file in place, the hub writes it a line at a time as it comes.
+opencode's sessions are stored as exported.
 
 ## Giving old work a stew
 

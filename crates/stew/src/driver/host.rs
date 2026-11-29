@@ -7,7 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::{Driver, ExecOpts, Launch, Output, Port, hc_session, run};
+use super::{Driver, ExecOpts, Launch, Output, Port, StdoutReader, hc_session, run, run_stream};
 use crate::error::{Result, fail};
 use crate::id;
 
@@ -177,8 +177,9 @@ impl Driver for Host {
         argv: &[String],
         stdin: Option<&[u8]>,
         _no_start: bool,
-        timeout: Option<Duration>,
-    ) -> Result<Option<Output>> {
+        idle: Option<Duration>,
+        read: &mut StdoutReader,
+    ) -> Result<Option<(Output, Result<()>)>> {
         if !self.dir.is_dir() {
             return Ok(None);
         }
@@ -187,12 +188,7 @@ impl Driver for Host {
             cwd: Some(self.dir.clone()),
             env: vec![],
         };
-        let (code, stdout, stderr) = run(&launch, stdin, timeout)?;
-        Ok(Some(Output {
-            code,
-            stdout,
-            stderr,
-        }))
+        run_stream(&launch, stdin, idle, read).map(Some)
     }
 
     fn base(&self) -> String {
@@ -219,7 +215,7 @@ mod tests {
         let id = "brisk-otter";
         assert!(h.stews().unwrap().is_empty());
         assert!(
-            h.exec_site(&["true".into()], None, true, None)
+            h.exec_site(&["true".into()], None, true, None, &mut |_| Ok(()))
                 .unwrap()
                 .is_none()
         );
@@ -245,8 +241,16 @@ mod tests {
             out.stdout(),
             format!("{root}\n/run/hub.sock stew-brisk-otter\nin")
         );
-        let out = h.exec_site(&sh("pwd"), None, true, None).unwrap().unwrap();
-        assert_eq!(out.stdout(), format!("{}\n", h.base()));
+        let mut pwd = String::new();
+        let (out, read) = h
+            .exec_site(&sh("pwd"), None, true, None, &mut |r| {
+                r.read_to_string(&mut pwd)?;
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+        assert!(out.ok() && read.is_ok());
+        assert_eq!(pwd, format!("{}\n", h.base()));
 
         h.remove(id).unwrap();
         assert!(h.stews().unwrap().is_empty());

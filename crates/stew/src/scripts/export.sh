@@ -20,8 +20,11 @@
 #                                                repo (a list names its project's sessions)
 #   E <dir> <message>                            something that could not be listed, and
 #                                                the dir it concerns (empty: none)
-# send reads `C <file>` and `O <dir> <session>` lines and prints for each
-#   F C <file> <n> + n bytes + newline           the file as it is now
+# send reads `C <file> <from>` and `O <dir> <session>` lines and prints for each
+#   F C <file> <from> <n> + n bytes + newline    the file as it is now from byte <from>
+#                                                (claude only appends), or from 0 when
+#                                                it is shorter or <from> is not a line's
+#                                                end; read in place, never copied
 #   F M <file> <n> + n bytes + newline           a sub-agent's: claude's own
 #                                                `<agent>.meta.json` beside it, if there
 #   F O <session> <n> + n bytes + newline        `opencode session export <session>`
@@ -142,9 +145,27 @@ send)
 	while IFS=$tab read -r kind a b; do
 		case $kind in
 		C)
-			# a copy first: a session written to meanwhile can't change the count
-			if [ -f "$a" ] && [ ! -L "$a" ] && cp "$a" "$tmp/x" 2>"$tmp/e"; then
-				emit "F${tab}C$tab$a" "$tmp/x"
+			# read in place, from <from>: claude only appends, and appends while it is read
+			if [ -f "$a" ] && [ ! -L "$a" ] && [ -r "$a" ] && len=$(wc -c <"$a" 2>"$tmp/e"); then
+				len=$(printf '%s' "$len" | tr -d ' ')
+				from=${b:-0}
+				case $from in '' | *[!0-9]*) from=0 ;; esac
+				# the byte before <from> ends a line, else all of it
+				if [ "$from" -gt 0 ] && { [ "$len" -lt "$from" ] ||
+					[ "$(tail -c +"$from" "$a" | head -c 1 | od -An -c | tr -d ' ')" != '\n' ]; }; then
+					from=0
+				fi
+				n=$((len - from))
+				printf 'F\tC\t%s\t%s\t%s\n' "$a" "$from" "$n"
+				# exactly n bytes, a file cut shorter meanwhile padded with NULs (no line ends:
+				# not stored)
+				if [ "$n" -gt 0 ]; then
+					{
+						tail -c +"$((from + 1))" "$a" 2>/dev/null | head -c "$n"
+						head -c "$n" /dev/zero
+					} | head -c "$n"
+				fi
+				printf '\n'
 				case $a in */subagents/*.jsonl)
 					m=${a%.jsonl}.meta.json
 					if [ -f "$m" ] && [ ! -L "$m" ] && cp "$m" "$tmp/m" 2>/dev/null; then

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::{Driver, ExecOpts, Launch, Output, Port, hc_session, run};
+use super::{Driver, ExecOpts, Launch, Output, Port, StdoutReader, hc_session, run, run_stream};
 use crate::daemon::progress;
 use crate::error::{Error, Result, fail};
 use crate::id;
@@ -307,8 +307,9 @@ impl Driver for Bento {
         argv: &[String],
         stdin: Option<&[u8]>,
         no_start: bool,
-        timeout: Option<Duration>,
-    ) -> Result<Option<Output>> {
+        idle: Option<Duration>,
+        read: &mut StdoutReader,
+    ) -> Result<Option<(Output, Result<()>)>> {
         let mut args = vec!["exec".to_string(), self.box_name.clone()];
         if no_start {
             args.push("--no-start".into());
@@ -323,15 +324,11 @@ impl Driver for Bento {
             cwd: None,
             env: vec![],
         };
-        let (code, stdout, stderr) = run(&launch, stdin, timeout)?;
-        if code == NO_SUCH || (code == NOT_RUNNING && no_start) {
+        let (out, read) = run_stream(&launch, stdin, idle, read)?;
+        if out.code == NO_SUCH || (out.code == NOT_RUNNING && no_start) {
             return Ok(None);
         }
-        Ok(Some(Output {
-            code,
-            stdout,
-            stderr,
-        }))
+        Ok(Some((out, read)))
     }
 
     fn base(&self) -> String {
@@ -620,9 +617,9 @@ exit "$(cat "$d/$k.code" 2>/dev/null || echo 0)"
         f.calls();
         f.answer("exec", 0, "", "");
         let site = |no_start| {
-            b.exec_site(&["true".into()], None, no_start, None)
+            b.exec_site(&["true".into()], None, no_start, None, &mut |_| Ok(()))
                 .unwrap()
-                .map(|o| o.code)
+                .map(|(o, _)| o.code)
         };
         assert_eq!(site(true), Some(0));
         assert_eq!(f.calls(), ["exec dev --no-start -w /workspace -- true"]);

@@ -331,11 +331,16 @@ fn sessions_are_filed_by_the_stew_they_ran_in() {
             .contains("more")
     );
     w.ok(&["export", "--push"]);
-    assert!(
-        t.pushed(&format!("{id}/claude-s1.jsonl"))
-            .unwrap()
-            .contains("more")
+    // only what was appended was sent, and appended
+    assert_eq!(
+        t.pushed(&format!("{id}/claude-s1.jsonl")).as_deref(),
+        Some(fs::read_to_string(&s1).unwrap().as_str())
     );
+    let meta = json(&t.pushed(&format!("{id}/claude-s1.meta.json")).unwrap());
+    assert_eq!(meta["size"], fs::metadata(&s1).unwrap().len());
+    assert_eq!(meta["stored_size"], meta["size"]);
+    assert_eq!(meta["created"], "2026-11-15T10:00:00.000Z");
+    assert_eq!(meta["updated"], "2026-11-15T10:00:02.000Z");
     assert!(
         t.pushed(&format!("{id}/opencode-ses_a.json"))
             .unwrap()
@@ -358,16 +363,61 @@ fn sessions_are_filed_by_the_stew_they_ran_in() {
     fs::remove_file(t.fix.join("fail")).unwrap();
     let res = w.ok(&["down", &id]);
     assert!(!root.exists(), "{}", res.stderr);
-    assert!(
-        t.pushed(&format!("{id}/claude-s1.jsonl"))
-            .unwrap()
-            .contains("six")
+    // rewritten shorter: sent whole, not appended
+    assert_eq!(
+        t.pushed(&format!("{id}/claude-s1.jsonl")).as_deref(),
+        Some(fs::read_to_string(&s1).unwrap().as_str())
     );
     assert!(
         t.pushed(&format!("{id}/opencode-ses_root.json"))
             .unwrap()
             .contains("root two")
     );
+}
+
+/// A growing claude session is appended to: a line still being written waits for the next
+/// export, and what an append cut short left in the checkout is dropped first.
+#[test]
+fn claude_sessions_are_appended_line_by_line() {
+    let t = setup();
+    let w = &t.w;
+    let id = w.new_stew(&[]);
+    let root = w.root(&id);
+    let s1 = t.claude("s1", &root, &["hi"]);
+    let whole = fs::read_to_string(&s1).unwrap();
+    let mut f = fs::OpenOptions::new().append(true).open(&s1).unwrap();
+    std::io::Write::write_all(&mut f, b"{\"half").unwrap();
+    w.ok(&["export", "--push"]);
+    let file = format!("{id}/claude-s1.jsonl");
+    assert_eq!(t.pushed(&file).as_deref(), Some(whole.as_str()));
+    let meta = json(&t.pushed(&format!("{id}/claude-s1.meta.json")).unwrap());
+    assert_eq!(meta["size"], whole.len());
+    assert_eq!(meta["stored_size"], whole.len());
+    assert!(meta.get("sha256").is_none(), "{meta}");
+
+    // the line done, and an image pasted in a user's message and one in a tool result
+    let user = r#"{"type":"user","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","data":"cGFzdGVk"}},{"type":"tool_result","content":[{"type":"image","source":{"type":"base64","data":"cmVhZA=="}}]}]},"timestamp":"2026-11-15T10:00:09.000Z"}"#;
+    std::io::Write::write_all(&mut f, format!("\":1}}\n{user}\n").as_bytes()).unwrap();
+    // an append cut short in the checkout: dropped
+    let stored = w.env.home.join(".local/share/stew/transcripts").join(&file);
+    let mut g = fs::OpenOptions::new().append(true).open(&stored).unwrap();
+    std::io::Write::write_all(&mut g, b"garbage").unwrap();
+    w.ok(&["export", "--push"]);
+    let want = format!(
+        "{whole}{{\"half\":1}}\n{}\n",
+        user.replace("cmVhZA==", "<8 bytes dropped>")
+    );
+    assert_eq!(t.pushed(&file).as_deref(), Some(want.as_str()));
+    let meta = json(&t.pushed(&format!("{id}/claude-s1.meta.json")).unwrap());
+    assert_eq!(meta["size"], fs::metadata(&s1).unwrap().len());
+    assert_eq!(meta["stored_size"], want.len());
+    assert_eq!(meta["created"], "2026-11-15T10:00:00.000Z");
+    assert_eq!(meta["updated"], "2026-11-15T10:00:09.000Z");
+    assert!(meta["sha256"].is_string(), "{meta}");
+
+    // unchanged: nothing written
+    let out = w.ok(&["export"]);
+    assert!(out.stdout.contains("0 file(s) written"), "{}", out.stdout);
 }
 
 #[test]
