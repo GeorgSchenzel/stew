@@ -5,6 +5,9 @@ repo; it is placed on a site (a cell of a bento box, or plain dirs on the host) 
 and can always be rebuilt from its branch. It is placed on the site that has a place of its
 id (a cell, a dir): the hub asks the sites, it keeps no record.
 
+How stew, bento and wok fit together, where state is, and how to make a stew by hand for
+work that did not start in one: [docs/architecture.md](docs/architecture.md).
+
 ## A stew
 The id is two random words (`brisk-otter`), from a list built in; it never changes. Its
 branch holds:
