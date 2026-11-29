@@ -40,7 +40,7 @@ pub struct Hub {
     /// The host's socket (the host driver's `STEW_HUB`).
     pub socket: PathBuf,
     /// Serializes git in the mirror (concurrent fetches fight over its lock files), and
-    /// holds when it was last fetched (none: not since it changed).
+    /// holds when it was last fetched.
     mirror: Mutex<Option<Instant>>,
     /// Guards the transcripts checkout.
     pub transcripts: Mutex<()>,
@@ -241,11 +241,6 @@ impl Hub {
             }
         }
         mirror.branches()
-    }
-
-    /// The next `branches` fetches (a stew's notes were pushed from where it is placed).
-    pub fn mirror_changed(&self) {
-        *self.mirror_lock() = None;
     }
 }
 

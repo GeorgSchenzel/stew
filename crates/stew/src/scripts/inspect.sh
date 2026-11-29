@@ -228,7 +228,7 @@ check_tree() {
 		return 0
 	}
 	if [ "$where" = notes ]; then
-		# stew.lock is stew's own: `down` commits it (the hook can leave it staged)
+		# stew.lock is stew's own: `down` writes it anew (the hook can leave it staged)
 		st=$(printf '%s\n' "$st" | while IFS= read -r l; do
 			case $l in ??" stew.lock") ;; *) printf '%s\n' "$l" ;; esac
 		done)

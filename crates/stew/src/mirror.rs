@@ -167,7 +167,8 @@ impl Mirror {
     }
 
     /// Writes `stew/<id>`'s `path` (a file of the tool's own: `stew.lock`) as one commit on
-    /// the branch's tip as last fetched, pushed only if the remote still has that tip.
+    /// the branch's tip as last fetched, pushed only if the remote still has that tip. No
+    /// commit when the branch has that content already.
     pub fn commit_file(&self, id: &str, path: &str, content: &str, message: &str) -> Result<()> {
         let refname = branch(id);
         let old = git(&self.dir, ["rev-parse", "--verify", "--quiet", &refname])
@@ -188,16 +189,21 @@ impl Mirror {
             )?;
             let tree = git_with(&self.dir, ["write-tree"], &env, None)?;
             let tree = String::from_utf8_lossy(&tree).trim().to_string();
+            if tree == git(&self.dir, ["rev-parse", &format!("{old}^{{tree}}")])? {
+                return Ok(None);
+            }
             let out = git_with(
                 &self.dir,
                 ["commit-tree", &tree, "-p", &old, "-m", message],
                 &self.identity(),
                 None,
             )?;
-            Ok::<_, crate::error::Error>(String::from_utf8_lossy(&out).trim().to_string())
+            Ok::<_, crate::error::Error>(Some(String::from_utf8_lossy(&out).trim().to_string()))
         })();
         let _ = fs::remove_file(&index);
-        let commit = made?;
+        let Some(commit) = made? else {
+            return Ok(());
+        };
         git(
             &self.dir,
             [

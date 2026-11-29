@@ -379,8 +379,8 @@ impl Hub {
     }
 
     /// Takes a stew off its site: the pushed check, its agents stopped, the site's sessions
-    /// exported, the check again, the last lock committed and pushed, then its place
-    /// removed. Each refusal (`force` makes them warnings) leaves it placed and connected.
+    /// exported, the check again, the last lock written on its branch (through the mirror,
+    /// as every lock the hub writes), then its place removed. Each refusal (`force` makes them warnings) leaves it placed and connected.
     pub fn down(&self, config: &Config, id: &str, force: bool) -> Result<Reply> {
         let (site, driver) = self.placed_driver(config, id)?;
         let driver = driver.as_ref();
@@ -440,15 +440,20 @@ impl Hub {
             return Err(undo(&mut warnings, e));
         }
         // the last lock: what is checked out now, all of it on its remotes
-        progress(&format!("{id}: committing and pushing its lock"));
+        progress(&format!("{id}: writing its lock"));
         let res = driver
-            .exec(id, &sh(LOCK, &["commit", id]), None, false, None)
-            .and_then(|out| {
-                out.ok()
-                    .then_some(())
-                    .ok_or_else(|| fail!("{}", out.reason()))
+            .exec(id, &sh(LOCK, &["print"]), None, false, None)
+            .and_then(|out| match out.ok() {
+                true => parse_lock(&out.stdout()),
+                false => Err(fail!("{}", out.reason())),
+            })
+            .and_then(|lock| {
+                let mirror = self.mirror(config)?;
+                let _last = self.mirror_lock();
+                mirror.ensure()?;
+                mirror.fetch()?;
+                mirror.commit_file(id, "stew.lock", &lock_yaml(&lock), "stew: lock")
             });
-        self.mirror_changed();
         match res {
             Ok(()) => {}
             Err(e) if force => warnings.push(format!("no last lock (--force): {e}")),
