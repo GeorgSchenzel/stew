@@ -33,8 +33,8 @@
       homeManagerModules.stew = import ./nix/home-manager.nix self hubSystems;
       homeManagerModules.default = self.homeManagerModules.stew;
 
-      # the units as they are generated: store paths only, never a profile; the agents'
-      # tools and bento (bento's module enabled) on their PATH; the linked files exist
+      # the units as they are generated: store paths only, never a profile; the linked
+      # files exist
       checks = nixpkgs.lib.genAttrs hubSystems (
         system:
         let
@@ -95,10 +95,6 @@
             "/run/current-system"
             "%h/"
           ];
-          path = builtins.unsafeDiscardStringContext (
-            lib.head (builtins.filter (lib.hasPrefix "PATH=") units.services.stew-hc.Service.Environment)
-          );
-          onPath = p: lib.hasInfix (builtins.unsafeDiscardStringContext "${p}/bin") path;
         in
         {
           stew = self.packages.${system}.stew;
@@ -107,13 +103,6 @@
             assert builtins.all (a: a.assertion) module.config.assertions;
             # the hub's core is hc's default session: no unit sets one
             assert lib.assertMsg (!lib.hasInfix "HC_SESSION" plain) "a unit sets HC_SESSION";
-            assert lib.assertMsg (builtins.all onPath [
-              pkgs.claude-code
-              pkgs.opencode
-              pkgs.nix
-              pkgs.gnugrep
-              stand-in-bento
-            ]) "the agents' tools or bento are not on the units' PATH";
             pkgs.writeText "stew-units.json" plain;
           # herdr on: the panel's files and its layout, each linked from ./herdr
           herdr =

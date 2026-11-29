@@ -155,10 +155,13 @@ warning, never a refusal of `down`.
 (`nix/units.nix`): `stew.socket` (`%S/stew/stew.sock`, named `host`), `stew-box.socket`
 (`%S/stew/box.sock`, named after its site, `bento.site`, default `desktop`) and
 `stew.service` (both sockets), `stew-hc.service`
-(the hub's hc core), `stew-hourly.timer` (`stew export`). They name
-store paths only; PATH is stew's own tools plus `agentPackages` (what host stews' agents
-get) and `extraPackages` (bento when `programs.bento` is enabled). claude-code is unfree
-and in the default `agentPackages`. `services.stew.bento.enable` adds stew's parts to
+(the hub's hc core), `stew-hourly.timer` (`stew export`). ExecStart names store paths;
+the daemon and the core are started through the user's login shell (`%s -lc 'exec …'`),
+so their PATH is the one a terminal has. An agent in a host stew inherits the core's, so
+it may run what the user may; the daemon finds git, ssh, hc, `stew`, bento and opencode
+(for the export of a host site's sessions) there, by name. Agents in boxes get their
+tools from bento's config.
+`services.stew.bento.enable` adds stew's parts to
 bento's config: the `stew` channel to the hub's box socket (`bento.hubSocket`, default
 `~/.local/state/stew/box.sock`), the tools `stew` and `hc` from `bento.flake`, a copy of
 the host's skills dir in both agents' skills dirs at each boot (`bento.skillsFrom`,

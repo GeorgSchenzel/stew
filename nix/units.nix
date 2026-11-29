@@ -1,39 +1,19 @@
 # The hub's user units, as home-manager's `systemd.user` attrsets: the daemon on its two
-# sockets (`stew.socket`, `stew-box.socket` for the boxes of site `boxSite`, `stew.service`), the hub's always-on hc core
-# (`stew-hc.service`), and the hourly timer (`stew-hourly.timer`: sessions export).
-# Everything comes from store paths (never a profile): ExecStart names the packages, and
-# PATH is built from them. Every unit's PATH reaches `stew` (hc's vias run `stew exec` by
-# name), hc, git, ssh, sh and the coreutils, find, grep and sed the scripts use, plus
-# `packages`: what the hub's core gives the agents it starts in host stews (they inherit
-# its PATH), bento for the bento driver, and whatever else the module's options add.
+# sockets (`stew.socket`, `stew-box.socket` for the boxes of site `boxSite`, `stew.service`),
+# the hub's always-on hc core (`stew-hc.service`), and the hourly timer (`stew-hourly.timer`:
+# sessions export). ExecStart names the packages by store path. The daemon and the core are
+# started through the user's login shell (`%s -lc`), so they have the PATH a terminal has:
+# what host stews' agents may run is what the user may (they inherit the core's PATH), and
+# the daemon finds there what it calls by name: git, ssh, hc, `stew` (hc's vias run `stew
+# exec`), bento for the bento driver, opencode for the export of a host site's sessions.
 {
   lib,
-  pkgs,
   stew,
   hc,
   boxSite,
-  git ? pkgs.git,
-  packages ? [ ],
 }:
 let
-  path = lib.makeBinPath (
-    [
-      stew
-      hc
-      git
-      pkgs.openssh
-      pkgs.bash
-      pkgs.coreutils
-      pkgs.findutils
-      pkgs.gnugrep
-      pkgs.gnused
-    ]
-    ++ packages
-  );
-  env = [
-    "PATH=${path}"
-    "GIT_TERMINAL_PROMPT=0"
-  ];
+  login = command: "%s -lc 'exec ${command}'";
 in
 {
   # two sockets in the state dir (paths without the uid, so bento's config can name them),
@@ -80,13 +60,13 @@ in
     # not from this unit's cgroup) and a host stew's hc core. With the default
     # control-group, a restart (as at a switch) killed every box it had started.
     Service = {
-      ExecStart = "${lib.getExe stew} daemon";
+      ExecStart = login "${lib.getExe stew} daemon";
       # both sockets, whichever started it
       Sockets = [
         "stew.socket"
         "stew-box.socket"
       ];
-      Environment = env;
+      Environment = [ "GIT_TERMINAL_PROMPT=0" ];
       KillMode = "process";
       Restart = "on-failure";
     };
@@ -103,8 +83,7 @@ in
       StartLimitIntervalSec = 0;
     };
     Service = {
-      ExecStart = "${hc}/bin/herdr-core serve";
-      Environment = env;
+      ExecStart = login "${hc}/bin/herdr-core serve";
       Restart = "always";
       RestartSec = 10;
     };
@@ -122,7 +101,6 @@ in
     Service = {
       Type = "oneshot";
       ExecStart = "${lib.getExe stew} export";
-      Environment = env;
     };
   };
 
