@@ -1,10 +1,13 @@
 // The board as `stew status --json` gives it: the stews by state, in the hub's order, each
-// with what the hub is doing to it. A placed stew is a card with its agents inside; one that
-// is not placed has a play button (`stew up`). A right-click opens a stew's menu (a Popover
-// of this mod's own: Herdr's menu mod has only its items): not placed, Open, its state,
-// Delete… (`stew set <id> state=deleted`); placed, Close… (`stew down <id> --done`), Take
-// down, Add repo… (`stew repo add`), its state. The + in the header is `stew new`. What stew
-// refuses is a toast. Agents and their status come from Herdr.
+// with what the hub is doing to it. A placed stew is a card: its repos as they are now (a
+// line each, notes last: branch, ● changed files, ↑n not pushed, ✓ clean and pushed), then
+// its agents; one that is not placed has a play button (`stew up`) and its lock's repos in a
+// tooltip. A right-click opens a stew's menu (a Popover of this mod's own: Herdr's menu mod
+// has only its items): not placed, Open, its state, Delete… (`stew set <id> state=deleted`);
+// placed, Close… (`stew down <id> --done`), Take down, Push all, Pull all (`stew push`/`pull
+// <id>`: a toast with its lines unless every repo went), Add repo… (`stew repo add`), its
+// state. The + in the header is `stew new`. What stew refuses is a toast. Agents and their
+// status come from Herdr.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover, InputState, Input } from "gpui-base";
@@ -39,6 +42,12 @@ function agentName(a) {
 
 // What stew said: its last lines.
 const said = (r) => (r.stderr || r.stdout || "").trim().split("\n").slice(-12).join("\n") || `exit ${r.code}`;
+
+// A line of `stew push`/`pull` for a repo that went (or had nothing to do), nothing left.
+const went = /^[^:]+: (pushed|nothing to push|up to date|fast-forwarded)( \([^)]*\))?$/;
+
+// A lock entry: `app@feature/x`, `app@5f3c1a2b` (detached), `app`.
+const locked = (e) => e.branch ? `${e.name}@${e.branch}` : e.commit ? `${e.name}@${e.commit.slice(0, 8)}` : e.name;
 
 export default class Stews extends View {
   init(_props, cx) {
@@ -76,9 +85,10 @@ export default class Stews extends View {
     });
   }
 
-  // `stew <args…>`; what goes wrong becomes a toast. The row is busy while the hub says so
-  // (asked again once the command has had time to reach it); `then` runs when it ends.
-  act(cx, args, then) {
+  // `stew <args…>`; what goes wrong becomes a toast (unless `result` takes the answer and
+  // says so). The row is busy while the hub says so (asked again once the command has had
+  // time to reach it); `then` runs when it ends.
+  act(cx, args, then, result) {
     this.menu = null;
     cx.notify();
     const what = `stew ${args.join(" ")}`;
@@ -86,7 +96,9 @@ export default class Stews extends View {
     cx.spawn(async (cx) => {
       try {
         const r = await exec("stew", args, { timeout: LONG });
-        if (r.code !== 0) {
+        if (result?.(r)) {
+          // said
+        } else if (r.code !== 0) {
           notify({ title: `${what}: ${r.code === 2 ? "refused" : "failed"}`, body: said(r), level: r.code === 2 ? "warning" : "error", timeout: 30000 });
         }
       } catch (e) {
@@ -94,6 +106,18 @@ export default class Stews extends View {
       }
       then?.();
       this.refresh(cx);
+    });
+  }
+
+  // `stew push|pull <id>`: silent when every repo went (its marks show it), else a toast with
+  // a line per repo.
+  sync(cx, s, what) {
+    this.act(cx, [what, s.id], null, (r) => {
+      const lines = (r.stdout ?? "").trim().split("\n").filter(Boolean);
+      if (!lines.length) return false;
+      if (r.code === 0 && lines.every((l) => went.test(l))) return true;
+      notify({ title: `stew ${what} ${s.id}${r.code === 0 ? "" : `: ${r.code === 2 ? "refused" : "failed"}`}`, body: lines.join("\n"), level: r.code === 0 ? "info" : "warning", timeout: 30000 });
+      return true;
     });
   }
 
@@ -131,6 +155,8 @@ export default class Stews extends View {
     return [
       ["Close…", (cx) => this.step(cx, s, "close")],
       ["Take down", (cx) => this.act(cx, ["down", s.id])],
+      ["Push all", (cx) => this.sync(cx, s, "push")],
+      ["Pull all", (cx) => this.sync(cx, s, "pull")],
       ["Add repo…", (cx) => this.step(cx, s, "add")],
       ...set,
     ];
@@ -280,9 +306,27 @@ export default class Stews extends View {
     return v_flex().gap(2).child(first).child(second);
   }
 
-  // A placed stew: a card, its agents inside under a line. Click: its space; right-click: its
-  // menu.
+  // A repo of a placed stew as it is now: its name, its branch (or detached commit), then ●
+  // changed files, ↑n not pushed, ✓ neither. The tooltip: the full branch and its remote.
+  repoRow(t, s, c) {
+    const branch = c.detached ? `(detached ${c.branch})` : c.branch || "(no commit)";
+    const tip = [`${c.name}: ${c.detached ? `detached at ${c.branch}` : c.branch || "no commit yet"}`,
+      c.detached ? null : c.upstream ? `tracks ${c.upstream}` : "no upstream",
+      c.remote].filter(Boolean).join(" · ");
+    return h_flex().id(`repo-${s.id}-${c.name}`).px(10).h(20).flex_none().items_center().gap(8)
+      .text_size(11).text_color(t.muted).tooltip(tip)
+      .child(div().w(64).flex_none().truncate().child(c.name))
+      .child(div().flex_1().min_w(0).truncate().child(branch))
+      .child(h_flex().flex_none().gap(6).items_center()
+        .when(c.dirty, (el) => el.child(div().size(6).flex_none().rounded(3).bg(t.ansi3)))
+        .when(c.ahead > 0, (el) => el.child(div().text_color(t.foreground).child(`↑${c.ahead}`)))
+        .when(!c.dirty && !c.ahead, (el) => el.child(div().text_color(t.ansi2).child("✓"))));
+  }
+
+  // A placed stew: a card, its repos under a line, its agents under another. Click: its
+  // space; right-click: its menu.
   card(t, s, space, mine, agentRows) {
+    const repos = s.clones ?? [];
     const on = Boolean(space?.active);
     return v_flex().id(`stew-${s.id}`).mb(6).flex_none().rounded(10).overflow_hidden()
       .bg(t.background).border_1().border_color(on ? t.accent : t.border)
@@ -290,13 +334,18 @@ export default class Stews extends View {
         .when(Boolean(space), (el) => el.cursor_pointer().hover((el) => el.bg(t.hover))
           .on_click(() => run("space.select", { id: space.id })))
         .child(this.stewHead(t, s, mine))))
+      .when(repos.length > 0, (el) => el.child(v_flex().py(3).border_t(1).border_color(t.border)
+        .children(repos.map((c) => this.repoRow(t, s, c)))))
       .when(agentRows.length > 0, (el) => el.child(v_flex().py(3).border_t(1).border_color(t.border).children(agentRows)));
   }
 
-  // A stew that is not placed: a plain row; right-click: its menu.
+  // A stew that is not placed: a plain row, its lock's repos in a tooltip; right-click: its
+  // menu.
   row(t, s) {
+    const repos = s.repos ?? [];
     return this.withMenu(t, s, div().id(`stew-${s.id}`).px(10).py(6).flex_none().rounded(8)
       .hover((el) => el.bg(t.hover))
+      .when(repos.length > 0, (el) => el.tooltip(`repos: ${repos.map(locked).join(", ")}`))
       .child(this.stewHead(t, s, [])));
   }
 
