@@ -66,7 +66,7 @@ site's boxes, which takes only a short list, see The hub) and knows its stew fro
 | `repo add [<id>] <repo>` | clone a repo into a placed stew (in a stew: its own) |
 | `repo drop [<id>] <repo> [--force]` | take a repo (its clone's name in the lock) out of a stew: placed, after that clone's pushed check, the clone removed (the next notes commit or `down` records the lock); not placed, a new lock on its branch through the hub's mirror |
 | `agent <id> [--agent a] [--model m] "<task>"` | an agent in a placed stew, a tab of its herdr space |
-| `status [<id>] [--json]` | the board (by state; placement as the site's full name `<node>/<site>`, blocked, summary, repos, last log line), or one stew in full (its log; while it is up, the TCP ports something listens on in it, each with its URL). `--json` is the board as the hub computes it for every view: `groups` (`active`, `backlog`, `done`, then any other state by name), each with its `stews` by their last commit, a stew with `busy` while a command works on it |
+| `status [<id>] [--json]` | the board (by state; placement as the site's full name `<node>/<site>`, blocked, summary, repos, last log line), or one stew in full (its log; while it is up, the TCP ports something listens on in it, each with its URL, and its repos as they are now). `--json` is the board as the hub computes it for every view: `groups` (`active`, `backlog`, `done`, then any other state by name), each with its `stews` by their last commit, a stew with `busy` while a command works on it and, while it is up, `clones`: each clone, then `notes/` as `notes`, `{name, branch, detached, dirty, ahead, upstream, remote}` (local only, no fetch: `branch` the short commit when detached, `dirty` changed or untracked files, `ahead` the commits not on its upstream's tracking ref, without one not on any remote ref; `src/scripts/repos.sh`, one exec per stew, at most every 30 s and again after a command on it; one that fails is a warning). A stew that is not up has its lock's `repos` only |
 | `repo ls` | the repos stews have used, from their locks |
 | `exec <id> [--no-start] [-t] -- cmd…`, `enter <id>` | run in a placed stew; a shell in it (an agent's terminal: `hc attach <id>/<name>`) |
 | `export [--push]` | every site's sessions to the transcripts repo (hourly) |
@@ -119,7 +119,8 @@ naming it (it could be there); an id two sites list is an error naming both.
 - `src/scripts/`: what runs where a stew lives, through the driver's exec: `clone.sh`
   (notes with the hook, the clones), `lock.sh`, `inspect.sh` (the pushed check: fail-closed,
   never a ref or file changed, its fetched refs dropped even when stopped), `export.sh`,
-  `set.sh` (`set`'s commit in a placed stew's `notes/`).
+  `set.sh` (`set`'s commit in a placed stew's `notes/`), `repos.sh` (status's repo state,
+  never a fetch).
 - `src/runtime.rs`: hc. The hub's core (`stew-hc.service`, hc's default session) gets each
   placed stew as a machine, reached through `stew exec <id> --no-start -- sh -c`, with one
   herdr space (a shell `stew-shell` labelled `herdr.space=stew`/`herdr.tab=shell`; each

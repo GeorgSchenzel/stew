@@ -6,18 +6,21 @@
 //! after their last commit, and while they are placed; deleted ones never (one asked for by
 //! its id is shown). The board is the view every client
 //! renders as it comes (`board`): the stews by state, in order. A box's call is warned only
-//! about its own branch (`Warn`). `repo ls`: the repos stews have used, from their locks.
+//! about its own branch (`Warn`). A stew that is up has its repos' state as they are now
+//! (one exec each, `scripts/repos.sh`, no fetch), read at most every `CLONES_TTL` and
+//! again after a command on it. `repo ls`: the repos stews have used, from their locks.
 
 use std::collections::BTreeSet;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::config::Config;
 use crate::daemon::{FETCH_TTL, Hub};
-use crate::driver;
+use crate::driver::{self, Driver};
 use crate::error::{Result, fail};
 use crate::id;
+use crate::inspect;
 use crate::notes::{last_line, parse_lock};
-use crate::proto::{Group, Reply, Repo, Stew};
+use crate::proto::{Group, Reply, Repo, RepoState, Stew};
 use crate::runtime::Hc;
 use crate::url::{owner_name, repo_name};
 
@@ -26,6 +29,15 @@ const STATES: [&str; 3] = ["active", "backlog", "done"];
 
 /// How long a done stew stays listed after its last commit.
 pub const DONE_LISTED: i64 = 14 * 24 * 60 * 60;
+
+/// How long a stew's repo state is used before it is read again (the panel asks every 5 s).
+pub const CLONES_TTL: Duration = Duration::from_secs(30);
+
+/// A stew's repo state as it was read, and when; why not, when it could not be.
+pub struct Clones {
+    at: Instant,
+    read: std::result::Result<Vec<RepoState>, String>,
+}
 
 /// The board: the stews by state (`STATES`, then any other by name), each state's by its
 /// last commit, the most recent first.
@@ -176,6 +188,35 @@ impl Hub {
                 Err(e) => warnings.push(format!("agents unknown: {e}")),
             }
         }
+        // up: its repos as they are now, every stew's at once (a failure is a warning)
+        let busy = self.busy_ids().clone();
+        let read: Vec<(usize, std::result::Result<Vec<RepoState>, String>)> =
+            std::thread::scope(|scope| {
+                let jobs: Vec<_> = stews
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.live.as_deref() == Some("up"))
+                    .filter_map(|(i, s)| {
+                        let (site, _) = sites.find(&s.id).ok()??;
+                        let (_, cfg) = config.site(Some(site)).ok()?;
+                        let driver = driver::for_site(&cfg, &self.paths, &self.socket);
+                        let (id, busy) = (s.id.clone(), busy.contains_key(&s.id));
+                        Some((
+                            i,
+                            scope.spawn(move || self.clones(driver.as_ref(), &id, busy)),
+                        ))
+                    })
+                    .collect();
+                jobs.into_iter()
+                    .filter_map(|(i, job)| Some((i, job.join().ok()??)))
+                    .collect()
+            });
+        for (i, r) in read {
+            match r {
+                Ok(c) => stews[i].clones = c,
+                Err(e) => warnings.push(format!("{}'s repos: {e}", stews[i].id)),
+            }
+        }
         // one stew: its URLs, while it is up
         if let [s] = &mut stews[..]
             && one.is_some()
@@ -188,7 +229,6 @@ impl Hub {
                 Err(e) => warnings.push(format!("{}'s URLs: {e}", s.id)),
             }
         }
-        let busy = self.busy_ids().clone();
         for s in &mut stews {
             s.busy = busy.get(&s.id).map(|doing| doing.to_string());
         }
@@ -196,6 +236,30 @@ impl Hub {
             groups: board(stews),
             warnings,
         })
+    }
+
+    /// A stew's repo state: the last read while it is younger than `CLONES_TTL`, else read
+    /// now (never starting it). While a command works on it, only what was read before (none
+    /// once the command ends).
+    fn clones(
+        &self,
+        driver: &dyn Driver,
+        id: &str,
+        busy: bool,
+    ) -> Option<std::result::Result<Vec<RepoState>, String>> {
+        let slot = self.clones_slot(id);
+        let mut last = slot.lock().unwrap_or_else(|p| p.into_inner());
+        match last.as_ref() {
+            Some(c) if busy || c.at.elapsed() < CLONES_TTL => return Some(c.read.clone()),
+            _ if busy => return None,
+            _ => {}
+        }
+        let read = inspect::repos(driver, id).map_err(|e| e.to_string());
+        *last = Some(Clones {
+            at: Instant::now(),
+            read: read.clone(),
+        });
+        Some(read)
     }
 
     pub fn repos(&self, config: &Config) -> Result<Reply> {

@@ -23,7 +23,7 @@ use crate::error::{Error, Result, fail};
 use crate::mirror::{Branch, Mirror};
 use crate::paths::Paths;
 use crate::proto::{BoxCall, Call, Reply, Request, VERSION, send};
-use crate::status::Warn;
+use crate::status::{Clones, Warn};
 use serde::de::DeserializeOwned;
 
 /// Which socket a connection came in on.
@@ -47,6 +47,9 @@ pub struct Hub {
     pub transcripts: Mutex<()>,
     /// Stews a command is working on, each with what it is doing.
     busy: Mutex<BTreeMap<String, &'static str>>,
+    /// Each stew's repo state as status last read it (`status::CLONES_TTL`): a slot per stew,
+    /// held across its read, so a stew is read once at a time and no other stew waits for it.
+    clones: Mutex<BTreeMap<String, Arc<Mutex<Option<Clones>>>>>,
 }
 
 /// How old the mirror may be for status, `repo ls` and resolving a repo's name.
@@ -60,6 +63,7 @@ impl Hub {
             mirror: Mutex::new(None),
             transcripts: Mutex::new(()),
             busy: Mutex::new(BTreeMap::new()),
+            clones: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -69,6 +73,19 @@ impl Hub {
 
     pub fn busy_ids(&self) -> MutexGuard<'_, BTreeMap<String, &'static str>> {
         self.busy.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// A stew's slot of repo state (made empty when it has none).
+    pub fn clones_slot(&self, id: &str) -> Arc<Mutex<Option<Clones>>> {
+        let mut all = self.clones.lock().unwrap_or_else(|p| p.into_inner());
+        all.entry(id.to_string()).or_default().clone()
+    }
+
+    /// Drops a stew's repo state: a command changed it (a read still running keeps its slot,
+    /// which nobody asks again).
+    pub fn forget_clones(&self, id: &str) {
+        let mut all = self.clones.lock().unwrap_or_else(|p| p.into_inner());
+        all.remove(id);
     }
 
     /// Answers a request: `run` gets the config and the stew the client says it runs in.

@@ -2,7 +2,8 @@
 //! clones in it, status asks the site once, what a box asks is on its socket's site and
 //! never what is the host's to ask, `down` checks as in a box (no local path
 //! survives) and removes the cell, a stopped box's cells are still placed (`down`), the
-//! export runs outside every cell and never boots the box.
+//! export runs outside every cell and never boots the box, a stew's repos are asked of its
+//! cell at most every 30 s.
 
 mod common;
 
@@ -109,6 +110,35 @@ fn a_box_site() {
     let v: serde_json::Value = serde_json::from_str(&w.ok(&["status", "--json"]).stdout).unwrap();
     assert_eq!(v["groups"][0]["stews"][0]["live"], "up");
     assert_eq!(calls().matches("cell ls").count(), 1);
+
+    // its repos: asked of its cell once within 30 s (never booting the box), again after a
+    // command on it; a stopped box's are not asked
+    let repos = |c: &str| c.matches("# stew's repo state").count();
+    w.ok(&["set", &id, "state=active"]);
+    calls();
+    for _ in 0..3 {
+        w.ok(&["status", "--json"]);
+    }
+    w.ok(&["status", &id]);
+    let c = calls();
+    assert_eq!(repos(&c), 1, "{c}");
+    assert!(
+        c.contains(&format!(
+            "exec dev --cell {id} --no-start -- sh -c # stew's repo state"
+        )),
+        "{c}"
+    );
+    w.ok(&["set", &id, "state=backlog"]);
+    calls();
+    let v: serde_json::Value = serde_json::from_str(&w.ok(&["status", "--json"]).stdout).unwrap();
+    assert_eq!(v["groups"][0]["stews"][0]["clones"][1]["name"], "notes");
+    w.ok(&["status", "--json"]);
+    assert_eq!(repos(&calls()), 1);
+    w.ok(&["set", &id, "state=active"]);
+    fs::write(bin.join("stopped"), "").unwrap();
+    w.ok(&["status", "--json"]);
+    assert_eq!(repos(&calls()), 0);
+    fs::remove_file(bin.join("stopped")).unwrap();
 
     // from inside the box, on its site's socket: `new` places on that site
     let r = w.stew_box(&["new", "--title", "sub"], &cell);

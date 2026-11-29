@@ -155,6 +155,62 @@ fn the_board() {
     assert_eq!(repos, format!("a  {}\n", a.display()));
 }
 
+/// A stew that is up has its repos as they are now (each clone, then notes/): the branch or
+/// a detached commit, changed files, commits on no remote (against the upstream, else any
+/// remote ref); no fetch. Read at most every 30 s, and again after a command on it; a stew
+/// that is not placed has its lock only.
+#[test]
+fn repo_state_of_an_up_stew() {
+    let w = World::new("");
+    let [a, b, c] = ["a", "b", "c"].map(|n| w.env.remote(n, &["main"], "main"));
+    let later = w.new_stew(&["--backlog", a.to_str().unwrap()]);
+    let id = w.new_stew(&[
+        a.to_str().unwrap(),
+        b.to_str().unwrap(),
+        c.to_str().unwrap(),
+    ]);
+    let root = w.root(&id);
+    w.sh(
+        &root,
+        "cd a && git checkout -qb feature/x && git commit -q --allow-empty -m x && touch new",
+    );
+    w.sh(&root, "cd b && git commit -q --allow-empty -m y");
+    w.sh(&root, "cd c && git checkout -q --detach");
+    w.sh(&root, "cd notes && git commit -q --allow-empty -m z");
+    let short = w.git(&root.join("c"), &["rev-parse", "--short", "HEAD"]);
+    let want = |c_dirty: bool, notes_ahead: u32| {
+        serde_json::json!([
+            {"name": "a", "branch": "feature/x", "detached": false, "dirty": true, "ahead": 1,
+             "remote": a.to_str().unwrap()},
+            {"name": "b", "branch": "main", "detached": false, "dirty": false, "ahead": 1,
+             "upstream": "origin/main", "remote": b.to_str().unwrap()},
+            {"name": "c", "branch": short, "detached": true, "dirty": c_dirty, "ahead": 0,
+             "remote": c.to_str().unwrap()},
+            {"name": "notes", "branch": format!("stew/{id}"), "detached": false, "dirty": false,
+             "ahead": notes_ahead, "upstream": format!("origin/stew/{id}"),
+             "remote": w.notes.to_str().unwrap()},
+        ])
+    };
+    let v = json(&w, &["status", "--json"]);
+    assert_eq!(find(&v, &id).unwrap()["clones"], want(false, 1));
+    assert!(find(&v, &later).unwrap()["clones"].is_null());
+    let full = w.ok(&["status", &id]).stdout;
+    assert!(
+        full.contains("  now: feature/x, changed, 1 not pushed\n")
+            && full.contains(&format!("  now: detached {short}, clean\n"))
+            && full.contains(&format!("repo     notes  now: stew/{id}, 1 not pushed\n")),
+        "{full}"
+    );
+
+    // within 30 s: what was read; after a command on it, read again
+    w.sh(&root, "touch c/new");
+    let v = json(&w, &["status", "--json"]);
+    assert_eq!(find(&v, &id).unwrap()["clones"], want(false, 1));
+    w.ok(&["set", &id, "state=backlog"]);
+    let v = json(&w, &["status", "--json"]);
+    assert_eq!(find(&v, &id).unwrap()["clones"], want(true, 2));
+}
+
 /// Where a stew is placed is what the sites list, one `cell ls` for a bento site: `up`, or
 /// `down` while its box is stopped. A place named like a stew without a branch is said once.
 /// A site that can't be asked places nothing (status warns,
@@ -189,7 +245,10 @@ fn placement_is_what_the_sites_say() {
     assert_eq!(find(&v, "up-one").unwrap()["live"], "up");
     assert!(find(&v, "gone-two").unwrap()["site"].is_null());
     assert!(find(&v, "lost-cat").is_none() && find(&v, "scratch").is_none());
-    assert_eq!(fs::read_to_string(&log).unwrap(), "cell ls dev --json\n");
+    // one `cell ls` (up-one's repos are asked of its cell)
+    let calls = fs::read_to_string(&log).unwrap();
+    assert!(calls.starts_with("cell ls dev --json\n"), "{calls}");
+    assert_eq!(calls.matches("cell ls").count(), 1, "{calls}");
     let warned =
         |r: &common::Run, what: &str| r.stderr.lines().filter(|l| l.contains(what)).count();
     assert_eq!(warned(&r, "lost-cat looks like a stew"), 1, "{}", r.stderr);

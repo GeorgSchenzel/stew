@@ -1,7 +1,7 @@
 //! How the CLI prints status: the board as compact text, in the hub's grouping and order,
 //! and one stew in full. What stews write goes through `printable`.
 
-use crate::proto::{Group, LockEntry, Stew};
+use crate::proto::{Group, LockEntry, RepoState, Stew};
 
 /// `text` without control characters (C0, C1, DEL) except newlines: titles, logs and
 /// agents' status are written in stews, and an escape sequence must not reach the terminal
@@ -23,6 +23,25 @@ fn repo(e: &LockEntry) -> String {
         (None, Some(c)) => format!("{}@{}", e.name, &c[..c.len().min(8)]),
         (None, None) => e.name.clone(),
     }
+}
+
+/// A clone as it is now: `now: main, changed, 2 not pushed`, `now: detached 5f3c, clean`.
+fn now(c: &RepoState) -> String {
+    let mut words = vec![match (c.detached, c.branch.as_str()) {
+        (true, b) => format!("detached {b}"),
+        (false, "") => "no commit".into(),
+        (false, b) => b.into(),
+    }];
+    if c.dirty {
+        words.push("changed".into());
+    }
+    if c.ahead > 0 {
+        words.push(format!("{} not pushed", c.ahead));
+    }
+    if !c.dirty && c.ahead == 0 {
+        words.push("clean".into());
+    }
+    format!("now: {}", words.join(", "))
 }
 
 /// Its markers: what is being done to it, where it is placed, blocked by what, its agents.
@@ -75,7 +94,8 @@ pub fn board(groups: &[Group]) -> String {
     printable(&out)
 }
 
-/// One stew in full: a line per field it has, its repos, agents and URLs, and its log.
+/// One stew in full: a line per field it has, its repos (up: as they are now too), agents
+/// and URLs, and its log.
 pub fn full(s: &Stew) -> String {
     let mut out = format!(
         "{}  {}\n",
@@ -108,7 +128,17 @@ pub fn full(s: &Stew) -> String {
             e.branch.as_deref().unwrap_or("(detached)"),
             e.commit.as_deref().unwrap_or("-"),
         ];
-        field("repo", &words.join("  "));
+        let mut line = words.join("  ");
+        if let Some(c) = s.clones.iter().find(|c| c.name == e.name) {
+            line.push_str(&format!("  {}", now(c)));
+        }
+        field("repo", &line);
+    }
+    // up: what the lock does not name yet, and notes/
+    for c in &s.clones {
+        if !s.repos.iter().any(|e| e.name == c.name) {
+            field("repo", &format!("{}  {}", c.name, now(c)));
+        }
     }
     for a in &s.agents {
         field(
@@ -199,8 +229,26 @@ mod tests {
         );
         let full = full(&Stew {
             log: Some("- a\n- b\n".into()),
+            clones: vec![
+                RepoState {
+                    name: "app".into(),
+                    branch: "feat".into(),
+                    dirty: true,
+                    ahead: 2,
+                    ..RepoState::default()
+                },
+                RepoState {
+                    name: "notes".into(),
+                    branch: "stew/brisk-otter".into(),
+                    ..RepoState::default()
+                },
+            ],
             ..a
         });
+        assert!(
+            full.contains("repo     app  https://h/x/app  feat  c0ffee00c0ffee  now: feat, changed, 2 not pushed\nrepo     lib  -  (detached)  abcdef0123\nrepo     notes  now: stew/brisk-otter, clean\n"),
+            "{full}"
+        );
         assert!(full.starts_with("brisk-otter  Port forwarding\nstate    active\nplaced   desktop/bento (up)\nblocked  calm-fox\nneeds    calm-fox\nsummary  Forward\n         websockets.\n"), "{full}");
         assert!(
             full.contains("repo     lib  -  (detached)  abcdef0123\n"),

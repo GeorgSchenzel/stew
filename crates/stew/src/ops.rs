@@ -28,7 +28,7 @@ const ADD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const SET_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// Marks a stew busy for one command, with what it is doing (status shows it); another
-/// command on it at once is refused.
+/// command on it at once is refused. When it ends, the stew's repo state is read again.
 struct Busy<'a> {
     hub: &'a Hub,
     id: String,
@@ -36,6 +36,8 @@ struct Busy<'a> {
 
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
+        // what status read of its repos is from before
+        self.hub.forget_clones(&self.id);
         self.hub.busy_ids().remove(&self.id);
     }
 }

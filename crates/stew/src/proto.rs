@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// Bumped when a request or reply changes incompatibly.
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 
 /// The longest request line the daemon reads (a brief travels inside one).
 pub const MAX_REQUEST: u64 = 4 << 20;
@@ -287,6 +287,10 @@ pub struct Stew {
     pub busy: Option<String>,
     #[serde(default)]
     pub repos: Vec<LockEntry>,
+    /// Up: each clone as it is now, then `notes/` (as `notes`), when its site answered
+    /// (`scripts/repos.sh`, at most every `status::CLONES_TTL`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clones: Vec<RepoState>,
     /// The last line of its `LOG.md`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<String>,
@@ -323,6 +327,30 @@ pub struct LockEntry {
     /// The commit checked out (none: no commit yet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+}
+
+/// A clone (or `notes/`) of a stew that is up, as it is now: local only, never fetched.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RepoState {
+    /// Its dir in the stew (`notes`: its notes).
+    pub name: String,
+    /// The branch checked out, or the short commit when `detached` (empty: no commit yet).
+    pub branch: String,
+    #[serde(default)]
+    pub detached: bool,
+    /// Changed or untracked files.
+    #[serde(default)]
+    pub dirty: bool,
+    /// Commits of HEAD not on its upstream's tracking ref; without one (or detached), on no
+    /// remote ref.
+    #[serde(default)]
+    pub ahead: u32,
+    /// Its branch's upstream (`origin/main`), if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
+    /// The URL of that upstream's remote, else origin's, else its only one's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
 }
 
 /// An agent (a live terminal of the runtime) in a stew.
