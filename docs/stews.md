@@ -139,6 +139,13 @@ unassigned/<node>/<project dir>/…          on the host outside every site (`ho
 The transcripts repo is shared between machines: `<node>` is the device's name (`node:` in
 the config, default its hostname), and `<node>/<site>` a site's full name.
 
+claude's jsonl is stored stripped, on the hub: `api-request-blob` lines (copies of what
+claude sent) are dropped, `toolUseResult` (a second copy of each tool result) is removed,
+and every image's data is replaced by its size (`<N bytes dropped>`); messages, thinking,
+tool calls, tool results' text and every other line stay, in order. The `sha256` in its
+`.meta.json` is the source file's, not the stored one's: it is what tells a changed
+session. opencode's sessions are stored as exported.
+
 ## Giving old work a stew
 
 Since a stew is its branch, work that did not start in stew gets one by making the

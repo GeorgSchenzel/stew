@@ -137,7 +137,9 @@ naming it (it could be there); an id two sites list is an error naming both.
   and at `down` (which refuses unless its own stew's sessions went), committed daily or at
   once. Claude's sub-agents (`<session>/subagents/<agent>.jsonl`) go to
   `<id>/claude-<session>/subagents/<agent>.jsonl`, with our `.meta.json` and claude's own as
-  `.claude-meta.json`; tool outputs (`tool-results/`) never.
+  `.claude-meta.json`; tool outputs (`tool-results/`) never. claude's jsonl is stored
+  stripped (`strip_claude`: no `api-request-blob` lines, no `toolUseResult`, no image
+  data); the `sha256` in its `.meta.json` is the source file's.
 - `skills/`: the stew skill and hc's stub, in the package (`share/stew/skills`); the
   module links them into the host's skills dirs (`hostSkills`), and a box gets a copy of
   the host's skills dir at each boot (`bento.skillsFrom`): what the host's agent has, the

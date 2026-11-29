@@ -12,6 +12,9 @@
 //! those. Files are rewritten only when their bytes change. Commits come daily (the hourly
 //! timer) or at once (`down`, `export --push`), so a growing session is one new version a
 //! day.
+//!
+//! claude's jsonl is stored stripped (`strip_claude`): without the copies claude keeps of
+//! what it sent and got (`api-request-blob` lines, `toolUseResult`) and without images.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -55,7 +58,8 @@ pub struct Meta {
     pub created: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated: Option<String>,
-    /// claude: the jsonl's sha256 as listed (what tells a changed session).
+    /// claude: the source jsonl's sha256 as listed (what tells a changed session), not the
+    /// stored one's (stored stripped).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
     /// claude: a sub-agent of `session`, by its file's name (`agent-<id>`).
@@ -192,6 +196,174 @@ fn claude_facts(content: &[u8]) -> (Option<String>, Option<String>, Option<Strin
         }
     }
     (version, first, last)
+}
+
+/// A JSON value with its objects' keys in order (serde_json's `Value` sorts them).
+enum Node {
+    Obj(Vec<(String, Node)>),
+    Arr(Vec<Node>),
+    Leaf(Value),
+}
+
+impl<'de> Deserialize<'de> for Node {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Node;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("JSON")
+            }
+            fn visit_bool<E>(self, b: bool) -> std::result::Result<Node, E> {
+                Ok(Node::Leaf(b.into()))
+            }
+            fn visit_i64<E>(self, n: i64) -> std::result::Result<Node, E> {
+                Ok(Node::Leaf(n.into()))
+            }
+            fn visit_u64<E>(self, n: u64) -> std::result::Result<Node, E> {
+                Ok(Node::Leaf(n.into()))
+            }
+            fn visit_f64<E>(self, n: f64) -> std::result::Result<Node, E> {
+                Ok(Node::Leaf(n.into()))
+            }
+            fn visit_str<E>(self, s: &str) -> std::result::Result<Node, E> {
+                Ok(Node::Leaf(s.into()))
+            }
+            fn visit_string<E>(self, s: String) -> std::result::Result<Node, E> {
+                Ok(Node::Leaf(s.into()))
+            }
+            fn visit_unit<E>(self) -> std::result::Result<Node, E> {
+                Ok(Node::Leaf(Value::Null))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut a: A,
+            ) -> std::result::Result<Node, A::Error> {
+                let mut items = Vec::new();
+                while let Some(n) = a.next_element()? {
+                    items.push(n);
+                }
+                Ok(Node::Arr(items))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut a: A,
+            ) -> std::result::Result<Node, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(kv) = a.next_entry()? {
+                    entries.push(kv);
+                }
+                Ok(Node::Obj(entries))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+impl Serialize for Node {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self {
+            Node::Obj(entries) => {
+                let mut m = s.serialize_map(Some(entries.len()))?;
+                for (k, v) in entries {
+                    m.serialize_entry(k, v)?;
+                }
+                m.end()
+            }
+            Node::Arr(items) => s.collect_seq(items),
+            Node::Leaf(v) => v.serialize(s),
+        }
+    }
+}
+
+impl Node {
+    fn get(&self, key: &str) -> Option<&Value> {
+        let Node::Obj(entries) = self else {
+            return None;
+        };
+        entries.iter().find_map(|(k, v)| match v {
+            Node::Leaf(v) if k == key => Some(v),
+            _ => None,
+        })
+    }
+
+    /// Replaces every image's data (`{"type":"base64","data":…}`) with what it was; true
+    /// when one was.
+    fn drop_images(&mut self) -> bool {
+        let image = self.get("type").and_then(Value::as_str) == Some("base64");
+        match self {
+            Node::Obj(entries) if image => {
+                for (k, v) in entries.iter_mut() {
+                    if let Node::Leaf(Value::String(s)) = v
+                        && k == "data"
+                        && !dropped(s)
+                    {
+                        *v = Node::Leaf(format!("<{} bytes dropped>", s.len()).into());
+                        return true;
+                    }
+                }
+                false
+            }
+            Node::Obj(entries) => entries
+                .iter_mut()
+                .fold(false, |any, (_, v)| v.drop_images() | any),
+            Node::Arr(items) => items.iter_mut().fold(false, |any, v| v.drop_images() | any),
+            Node::Leaf(_) => false,
+        }
+    }
+}
+
+/// An image's data as `drop_images` leaves it.
+fn dropped(data: &str) -> bool {
+    data.strip_prefix('<')
+        .and_then(|d| d.strip_suffix(" bytes dropped>"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// claude's jsonl as stored: `api-request-blob` lines dropped, `toolUseResult` (a second
+/// copy of each tool result) removed, every image's data replaced by its size; the rest
+/// (every other line, those that are not JSON) as it is, in order. Stripping again changes
+/// nothing.
+pub fn strip_claude(content: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(content.len());
+    let mut lines = content.split(|&b| b == b'\n').peekable();
+    while let Some(line) = lines.next() {
+        // the last piece follows the last newline (empty when the file ends with one)
+        let last = lines.peek().is_none();
+        let Some(line) = strip_line(line) else {
+            continue;
+        };
+        out.extend_from_slice(&line);
+        if !last {
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
+/// A line of claude's jsonl stripped, `None` to drop it.
+fn strip_line(line: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
+    let has = |s: &[u8]| line.windows(s.len()).any(|w| w == s);
+    if !has(b"api-request-blob") && !has(b"toolUseResult") && !has(b"base64") {
+        return Some(line.into());
+    }
+    let Ok(mut node) = serde_json::from_slice::<Node>(line) else {
+        return Some(line.into());
+    };
+    if node.get("type").and_then(Value::as_str) == Some("api-request-blob") {
+        return None;
+    }
+    let mut changed = false;
+    if let Node::Obj(entries) = &mut node {
+        let n = entries.len();
+        entries.retain(|(k, _)| k != "toolUseResult");
+        changed = entries.len() != n;
+    }
+    changed |= node.drop_images();
+    if !changed {
+        return Some(line.into());
+    }
+    Some(serde_json::to_vec(&node).expect("JSON serializes").into())
 }
 
 /// A time from opencode's session list: milliseconds (a number), or a string as it is.
@@ -738,7 +910,8 @@ fn pass(
                 meta.version = version;
                 meta.created = created;
                 meta.updated = updated;
-                report.written += usize::from(tr.put(&folder, &format!("{key}.jsonl"), &bytes)?);
+                let stored = strip_claude(&bytes);
+                report.written += usize::from(tr.put(&folder, &format!("{key}.jsonl"), &stored)?);
                 report.written += usize::from(tr.put_meta(&folder, &key, &meta)?);
                 answered.insert(f[2].clone());
             }
@@ -888,5 +1061,55 @@ mod tests {
             (v.as_deref(), a.as_deref(), b.as_deref()),
             (Some("2"), Some("t1"), Some("t2"))
         );
+    }
+
+    #[test]
+    fn strips_claude() {
+        let s = |text: &str| String::from_utf8(strip_claude(text.as_bytes())).unwrap();
+        // api-request-blob lines go
+        assert_eq!(
+            s("{\"a\":1}\n{\"type\":\"api-request-blob\",\"blob\":\"x\"}\n{\"b\":2}\n"),
+            "{\"a\":1}\n{\"b\":2}\n"
+        );
+        // toolUseResult goes, the rest in order
+        assert_eq!(
+            s(r#"{"z":1,"toolUseResult":{"stdout":"x"},"a":"toolUseResult"}"#),
+            r#"{"z":1,"a":"toolUseResult"}"#
+        );
+        // images keep all but their data, anywhere in a line
+        let img = r#"{"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0K"}}]}]}}"#;
+        let out = r#"{"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"<8 bytes dropped>"}}]}]}}"#;
+        assert_eq!(s(img), out);
+        // all at once, and again: nothing changes
+        let both = format!(
+            "{}\n",
+            img.replace(
+                "{\"type\":\"user\",",
+                "{\"type\":\"user\",\"toolUseResult\":[1],"
+            )
+        );
+        assert_eq!(s(&both), format!("{out}\n"));
+        assert_eq!(s(&s(&both)), format!("{out}\n"));
+        // not JSON, JSON with none of it (byte for byte, even if it names them), the end
+        // without a newline, empty lines: as they are
+        for same in [
+            "not json base64 toolUseResult\n",
+            "{\"b\" : 1,  \"a\":\"\\u00e9 base64\"}\n",
+            "{\"type\":\"base64\"}\n[{\"type\":\"base64\",\"data\":1}]\n",
+            "{\"x\":1}\n\n{\"y\":2}",
+            "",
+            "\n",
+        ] {
+            assert_eq!(s(same), same);
+        }
+        // a dropped last line without a newline
+        assert_eq!(
+            s("{\"a\":1}\n{\"type\":\"api-request-blob\"}"),
+            "{\"a\":1}\n"
+        );
+        // what claude_facts reads survives
+        let line = r#"{"type":"assistant","version":"2.0.1","timestamp":"t","toolUseResult":{}}"#;
+        let (v, a, _) = claude_facts(&strip_claude(line.as_bytes()));
+        assert_eq!((v.as_deref(), a.as_deref()), (Some("2.0.1"), Some("t")));
     }
 }

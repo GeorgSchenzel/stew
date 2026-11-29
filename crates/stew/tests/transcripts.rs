@@ -118,7 +118,7 @@ impl T {
         fs::write(
             dir.join(format!("{agent}.jsonl")),
             format!(
-                "{{\"cwd\":\"{}\",\"timestamp\":\"2026-11-15T11:00:00.000Z\",\"message\":\"sub\"}}\n",
+                "{{\"cwd\":\"{}\",\"timestamp\":\"2026-11-15T11:00:00.000Z\",\"message\":\"sub\",\"toolUseResult\":\"twice\"}}\n{{\"type\":\"api-request-blob\"}}\n",
                 cwd.display()
             ),
         )
@@ -247,12 +247,22 @@ fn sessions_are_filed_by_the_stew_they_ran_in() {
     );
     // a sub-agent: with its session, claude's own meta beside ours; no tool outputs
     let sub = format!("{id}/claude-s1/subagents/agent-a1");
-    assert!(t.pushed(&format!("{sub}.jsonl")).unwrap().contains("sub"));
+    // stored stripped; its sha256 is the source's
+    let stored = t.pushed(&format!("{sub}.jsonl")).unwrap();
+    assert!(stored.contains("sub"), "{stored}");
+    assert!(
+        !stored.contains("twice") && !stored.contains("api-request-blob"),
+        "{stored}"
+    );
+    let source = s1.with_extension("").join("subagents/agent-a1.jsonl");
+    let sum = Command::new("sha256sum").arg(&source).output().unwrap();
+    let sum = String::from_utf8(sum.stdout).unwrap();
     assert_eq!(
         t.pushed(&format!("{sub}.claude-meta.json")).unwrap(),
         "{\"agentType\":\"x\"}\n"
     );
     let meta = json(&t.pushed(&format!("{sub}.meta.json")).unwrap());
+    assert_eq!(meta["sha256"], sum.split(' ').next().unwrap());
     assert_eq!(
         (&meta["session"], &meta["subagent"]),
         (&Value::from("s1"), &Value::from("agent-a1"))
