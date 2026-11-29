@@ -13,15 +13,22 @@ use common::{World, script};
 /// `bento` as stew's driver uses it, cells as dirs in `<its dir>/workspace`: `cell create`,
 /// `rm`, `ls` (every dir, `up`, or `down` while the file `stopped` is there), `ports` (none),
 /// `start`, and `exec` (in the cell's dir, or the workspace; `-w` mapped; a stopped box with
-/// `--no-start` is 122, without it booted), each call logged.
+/// `--no-start` is 122, without it booted), each call logged. While the file `nobox` is
+/// there, there is no box: `create` makes it, anything else is 121.
 const BENTO: &str = r#"#!/bin/sh
 d=$(cd "$(dirname "$0")" && pwd)
 printf '%s\n' "$*" >>"$d/log"
 ws=$d/workspace
+if [ -f "$d/nobox" ]; then
+	[ "$1" = create ] || exit 121
+	rm -f "$d/nobox"
+	exit 0
+fi
 mkdir -p "$ws"
 state=up
 [ -f "$d/stopped" ] && state=down
 case $1 in
+create) exit 123 ;;
 cell)
 	case $2 in
 	create) mkdir "$ws/$4" || exit 123 ;;
@@ -214,4 +221,63 @@ fn a_box_site() {
     let r = w.ok(&["export"]);
     assert!(r.stdout.contains("b: not running, skipped"), "{}", r.stdout);
     assert!(bin.join("stopped").exists());
+}
+
+/// A bento site whose box does not exist: what places a stew there (`new`, `up` of one no
+/// site lists) makes the box first, nothing else does (status, `repo ls`, `export`, and
+/// `down`, `exec`, `enter` of a stew that is on no site).
+#[test]
+fn the_box_is_made_when_a_stew_is_placed() {
+    let mut w = World::new("  b: {driver: bento, box: dev}\n");
+    let bin = w.env.base.join("bin");
+    script(&bin.join("bento"), BENTO);
+    fs::write(bin.join("nobox"), "").unwrap();
+    w.path.push(bin.clone());
+    w.start();
+    let calls = || {
+        let text = fs::read_to_string(bin.join("log")).unwrap_or_default();
+        let _ = fs::remove_file(bin.join("log"));
+        text
+    };
+    let made = |c: &str| c.lines().filter(|l| *l == "create dev").count();
+
+    let later = w.new_stew(&["--backlog"]);
+    w.ok(&["status"]);
+    w.ok(&["repo", "ls"]);
+    w.ok(&["export"]);
+    for args in [
+        &["down", &later][..],
+        &["exec", &later, "--", "true"],
+        &["enter", &later],
+    ] {
+        let r = w.stew(args);
+        assert_ne!(r.code, 0, "{args:?}");
+        assert!(r.stderr.contains("is not placed"), "{args:?}: {}", r.stderr);
+    }
+    let c = calls();
+    assert_eq!(made(&c), 0, "{c}");
+    assert!(bin.join("nobox").exists());
+
+    // `new` on the site: the box, then the stew's cell
+    let id = w.new_stew(&["--site", "b"]);
+    let c = calls();
+    let cell =
+        format!("cell create dev {id} -e HC_SESSION=stew-{id} -e XDG_RUNTIME_DIR=/var/run/hc");
+    assert!(c.contains(&format!("{cell}\ncreate dev\n{cell}\n")), "{c}");
+    assert!(
+        bin.join("workspace")
+            .join(&id)
+            .join("notes/stew.yaml")
+            .is_file()
+    );
+    assert_eq!(w.placed()[&id]["site"], "n/b");
+
+    // gone again: `up` of a stew no site lists makes it too; once there, never again
+    fs::write(bin.join("nobox"), "").unwrap();
+    calls();
+    w.ok(&["up", &later, "--site", "b"]);
+    assert_eq!(made(&calls()), 1);
+    assert_eq!(w.placed()[&later]["site"], "n/b");
+    w.ok(&["new", "--site", "b"]);
+    assert_eq!(made(&calls()), 0);
 }

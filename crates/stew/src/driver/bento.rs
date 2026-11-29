@@ -1,8 +1,9 @@
 //! The bento driver, against bento's cells (its CLI as bento's README has it): a site is
 //! one box, each stew a cell of it named by the stew's id, its root `/workspace/<id>`.
 //!
-//! The box itself is made by hand (`bento create <box>`: its data disk's size is fixed
-//! then); a stopped one is booted by `cell create`, `start` and an `exec` without
+//! The site names its box, so stew makes it when a stew is placed there and bento says it
+//! does not exist (`bento create <box>`, its data disk's size from bento's config); nothing
+//! else makes one. A stopped one is booted by `cell create`, `start` and an `exec` without
 //! `--no-start`. Unit tests cover its command lines and parsing, against a stand-in bento.
 
 use std::collections::BTreeMap;
@@ -11,6 +12,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::{Driver, ExecOpts, Launch, Output, Port, hc_session, run};
+use crate::daemon::progress;
 use crate::error::{Error, Result, fail};
 use crate::id;
 
@@ -73,12 +75,31 @@ impl Bento {
         ))
     }
 
-    /// What bento says for a missing box: stew doesn't make one.
+    /// What bento says for a missing box where stew doesn't make one.
     fn no_box(&self) -> Error {
         fail!(
             "box {b} does not exist: make it with `bento create {b}` (its disk size is fixed then)",
             b = self.box_name
         )
+    }
+
+    /// Makes the site's box (it boots too). No timeout: the first box downloads about 1 GB
+    /// and builds its tools. One made meanwhile is fine.
+    fn create_box(&self) -> Result<()> {
+        progress(&format!(
+            "box {} does not exist: creating it (the first time takes a few minutes: it \
+             downloads about 1 GB and builds the box's tools)",
+            self.box_name
+        ));
+        let (code, _, err) = self.bento(&["create", &self.box_name], None)?;
+        match code {
+            0 | EXISTS => Ok(()),
+            _ => Err(fail!(
+                "bento create {}: {} (exit {code})",
+                self.box_name,
+                message(&err)
+            )),
+        }
     }
 
     /// The cell's env: its own hc session. A box has no runtime dir, so hc would put the
@@ -125,6 +146,7 @@ pub fn parse_ports(json: &str) -> Result<Vec<Port>> {
 }
 
 impl Driver for Bento {
+    /// A missing box is made first (the site names it): only here, where a stew is placed.
     fn create(&self, id: &str) -> Result<()> {
         id::check(id)?;
         let mut args = vec![
@@ -137,7 +159,11 @@ impl Driver for Bento {
             args.push("-e".into());
             args.push(format!("{k}={v}"));
         }
-        let (code, _, err) = self.bento(&args, None)?;
+        let (mut code, _, mut err) = self.bento(&args, None)?;
+        if code == NO_SUCH {
+            self.create_box()?;
+            (code, _, err) = self.bento(&args, None)?;
+        }
         match code {
             0 => Ok(()),
             EXISTS => Err(fail!("box {} has a cell {id} already", self.box_name)),
@@ -505,10 +531,25 @@ exit "$(cat "$d/$k.code" 2>/dev/null || echo 0)"
         );
         f.answer("cell-create", 123, "", "bento: cell exists\n");
         assert!(b.create(ID).is_err(), "there already");
-        // no box: stew doesn't make one, it says how
+        f.calls();
+        // no box: the site's is made (one made meanwhile is fine), then the cell; bento
+        // still saying no box after that is an error
         f.answer("cell-create", 121, "", "bento: no such box dev\n");
+        let cell =
+            format!("cell create dev {ID} -e HC_SESSION=stew-{ID} -e XDG_RUNTIME_DIR=/var/run/hc");
+        for made in [0, 123] {
+            f.answer("create", made, "", "");
+            let e = b.create(ID).unwrap_err().to_string();
+            assert!(e.contains("box dev does not exist"), "{e}");
+            assert_eq!(f.calls(), [cell.as_str(), "create dev", cell.as_str()]);
+        }
+        f.answer("create", 125, "", "bento: no space for the disk\n");
         let e = b.create(ID).unwrap_err().to_string();
-        assert!(e.contains("`bento create dev`"), "{e}");
+        assert!(
+            e.contains("bento create dev: bento: no space for the disk (exit 125)"),
+            "{e}"
+        );
+        assert_eq!(f.calls(), [cell.as_str(), "create dev"]);
         f.answer("cell-create", 125, "", "bento: disk full\n");
         let e = b.create(ID).unwrap_err().to_string();
         assert!(e.contains("disk full (exit 125)"), "{e}");

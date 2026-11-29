@@ -103,8 +103,12 @@ naming it (it could be there); an id two sites list is an error naming both.
   `src/show.rs`: how the CLI prints them; `src/notes.rs`: the stew's files.
 - `src/driver/`: sites. `bento`: one box (`box:`, default `stews`), each stew a cell of it
   named by its id (`bento cell create <box> <id> -e HC_SESSION=stew-<id> -e
-  XDG_RUNTIME_DIR=/var/run/hc`), its root `/workspace/<id>`; stew never makes the box
-  (`bento create <box>` first). `host`: plain dirs (`root:`, default `~/projects/stews`),
+  XDG_RUNTIME_DIR=/var/run/hc`), its root `/workspace/<id>`. The site names its box, so
+  a stew placed there (`new`, `up` of one no site lists) makes it when bento says there is
+  none (`bento create <box>`, its disk size from bento's config; the first time takes a few
+  minutes: about 1 GB is downloaded and the box's tools are built); nothing else does
+  (`status`, `down`, `repo ls`, `exec`, `enter`), and a box's socket places only on its own
+  site. `host`: plain dirs (`root:`, default `~/projects/stews`),
   no cell, no URLs. Status asks each site once (`bento cell ls`); its word for a stew is
   bento's (`up`, `down` while the box is stopped), `up` for a host dir.
 - `src/scripts/`: what runs where a stew lives, through the driver's exec: `clone.sh`

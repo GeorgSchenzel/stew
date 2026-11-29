@@ -85,7 +85,7 @@ one.
 
 | Driver | A stew's place | Isolation |
 |---|---|---|
-| `bento` | a cell of one box, `/workspace/<id>` in it | the VM; its own network namespace and docker |
+| `bento` | a cell of one box (`box:`, made by the first stew placed there), `/workspace/<id>` in it | the VM; its own network namespace and docker |
 | `host` | a dir, `<root>/<id>` (default root `~/projects/stews`) | none |
 
 A place looks the same on both:
