@@ -59,6 +59,9 @@ enum Cmd {
         /// Even what is not pushed (it is lost)
         #[arg(long)]
         force: bool,
+        /// Close it: its state becomes done, with the last lock
+        #[arg(long)]
+        done: bool,
     },
     /// Set a key of a stew's stew.yaml: `state=` backlog, active, done or deleted (hidden
     /// from the board; refused while it is placed)
@@ -221,7 +224,18 @@ fn run(cli: Cli) -> Result<u8> {
             }
         }
         Cmd::Up { id, site } => done(call(&paths, Call::Up { id, site })?),
-        Cmd::Down { id, force } => done(call(&paths, Call::Down { id, force })?),
+        Cmd::Down {
+            id,
+            force,
+            done: close,
+        } => done(call(
+            &paths,
+            Call::Down {
+                id,
+                force,
+                done: close,
+            },
+        )?),
         Cmd::Set { id, pair } => {
             let (key, value) = pair
                 .split_once('=')

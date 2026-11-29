@@ -195,7 +195,7 @@ impl Hub {
                 },
             ),
             Call::Up { id, site } => self.up(config, &id, site.as_deref()),
-            Call::Down { id, force } => self.down(config, &id, force),
+            Call::Down { id, force, done } => self.down(config, &id, force, done),
             Call::Set { id, key, value } => self.set(config, &id, &key, &value),
             Call::RepoAdd { id, repo } => self.add(config, own(id.as_deref(), caller)?, &repo),
             Call::RepoDrop { id, repo, force } => {
@@ -474,7 +474,11 @@ mod tests {
             let l = line(call);
             assert!(parse_request::<BoxCall>(&l).is_ok(), "{l}");
         }
-        let down = |force| Call::Down { id: id(), force };
+        let down = |force, done| Call::Down {
+            id: id(),
+            force,
+            done,
+        };
         let exec = Call::Where {
             id: id(),
             argv: vec!["sh".into()],
@@ -486,8 +490,9 @@ mod tests {
             new(true, Some("bento")),
             up(Some("bento")),
             drop(true),
-            down(false),
-            down(true),
+            down(false, false),
+            down(true, false),
+            down(false, true),
             Call::Export { push: true },
             exec,
             Call::Set {

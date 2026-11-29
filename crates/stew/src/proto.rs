@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// Bumped when a request or reply changes incompatibly.
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 
 /// The longest request line the daemon reads (a brief travels inside one).
 pub const MAX_REQUEST: u64 = 4 << 20;
@@ -82,11 +82,13 @@ pub enum Call {
         site: Option<String>,
     },
     /// Off its site, once everything is pushed and its sessions are exported (`force`
-    /// skips the refusals).
+    /// skips the refusals); `done` sets its state to done with the last lock.
     Down {
         id: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         force: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        done: bool,
     },
     /// Sets a key of a stew's `stew.yaml` (`state`, the only one).
     Set {
@@ -417,6 +419,7 @@ mod tests {
         let req = Request::new(Call::Down {
             id: "brisk-otter".into(),
             force: false,
+            done: false,
         });
         let mut buf = Vec::new();
         send(&mut buf, &req).unwrap();

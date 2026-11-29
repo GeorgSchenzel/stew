@@ -1,6 +1,6 @@
 //! The core on the host driver against scratch remotes: `new` (placed and backlog), the lock
-//! hook, `up`/`down` and back, `down` refusing unpushed work, `repo add` and `repo drop`, and a box
-//! socket of a host site. The hub's hc core is not running here: connecting a stew is a warning.
+//! hook, `up`/`down` and back, `down` refusing unpushed work, `repo add` and `repo drop`, a box
+//! socket of a host site, `set` and `down --done`. The hub's hc core is not running here: connecting a stew is a warning.
 
 mod common;
 
@@ -786,5 +786,54 @@ fn set_the_state() {
         w.file(&id, "stew.yaml")
             .unwrap()
             .starts_with("state: backlog\n")
+    );
+}
+
+/// `down --done` closes a stew: its state is done in the hub's last commit, beside the
+/// lock; a refused `down` leaves the state alone, and `up` keeps the state it finds.
+#[test]
+fn down_done_closes_it() {
+    let w = World::new("");
+    let a = w.env.remote("a", &["main"], "main");
+    let id = w.new_stew(&[a.to_str().unwrap(), "--title", "Closing"]);
+    let root = w.root(&id);
+    w.sh(&root, "cd a && echo x > x && git add x && git commit -qm x");
+    let r = w.stew(&["down", "--done", &id]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(root.exists());
+    assert_eq!(
+        w.file(&id, "stew.yaml").unwrap(),
+        "state: active\ntitle: 'Closing'\n"
+    );
+    w.sh(&root, "git -C a push -q");
+
+    w.ok(&["down", "--done", &id]);
+    assert!(!root.exists());
+    assert_eq!(
+        w.file(&id, "stew.yaml").unwrap(),
+        "state: done\ntitle: 'Closing'\n"
+    );
+    assert!(w.file(&id, "stew.lock").unwrap().contains("branch: 'main'"));
+    let tip = format!("stew/{id}");
+    assert_eq!(
+        w.git(&w.notes, &["log", "-1", "--format=%s", &tip]),
+        "stew: lock, state done"
+    );
+    assert_eq!(
+        w.git(&w.notes, &["diff", "--name-only", &format!("{tip}^"), &tip]),
+        "stew.lock\nstew.yaml"
+    );
+
+    w.ok(&["up", &id]);
+    assert!(root.join("a/x").is_file());
+    assert!(
+        w.file(&id, "stew.yaml")
+            .unwrap()
+            .starts_with("state: done\n")
+    );
+    assert!(
+        fs::read_to_string(root.join("notes/stew.yaml"))
+            .unwrap()
+            .starts_with("state: done\n")
     );
 }

@@ -352,8 +352,10 @@ impl Hub {
 
     /// Takes a stew off its site: the pushed check, its agents stopped, the site's sessions
     /// exported, the check again, the last lock written on its branch (through the mirror,
-    /// as every lock the hub writes), then its place removed. Each refusal (`force` makes them warnings) leaves it placed and connected.
-    pub fn down(&self, config: &Config, id: &str, force: bool) -> Result<Reply> {
+    /// as every lock the hub writes; with `done`, its state done in the same commit), then
+    /// its place removed. Each refusal (`force` makes them warnings) leaves it placed and
+    /// connected, its branch as it was.
+    pub fn down(&self, config: &Config, id: &str, force: bool, done: bool) -> Result<Reply> {
         let (site, driver) = self.placed_driver(config, id)?;
         let driver = driver.as_ref();
         let _busy = self.busy(id, "taking down")?;
@@ -411,8 +413,10 @@ impl Hub {
         if let Err(e) = verify(driver, id, force, when, &mut warnings) {
             return Err(undo(&mut warnings, e));
         }
-        // the last lock: what is checked out now, all of it on its remotes
-        progress(&format!("{id}: writing its lock"));
+        // the last lock: what is checked out now, all of it on its remotes; closed, its state
+        // done beside it
+        let what = if done { "lock and state done" } else { "lock" };
+        progress(&format!("{id}: writing its {what}"));
         let res = driver
             .exec(id, &sh(LOCK, &["print"]), None, false, None)
             .and_then(|out| match out.ok() {
@@ -424,15 +428,32 @@ impl Hub {
                 let _last = self.mirror_lock();
                 mirror.ensure()?;
                 mirror.fetch()?;
-                mirror.commit_files(id, &[("stew.lock", &lock_yaml(&lock))], "stew: lock")
+                let lock = lock_yaml(&lock);
+                let mut files = vec![("stew.lock", lock.as_str())];
+                let yaml;
+                if done {
+                    let branch = mirror
+                        .branches()?
+                        .into_iter()
+                        .find(|b| b.id == id)
+                        .ok_or_else(|| fail!("no branch stew/{id}"))?;
+                    yaml = notes::with_state(branch.files[0].as_deref().unwrap_or(""), "done")?;
+                    files.push(("stew.yaml", yaml.as_str()));
+                }
+                let message = if done {
+                    "stew: lock, state done"
+                } else {
+                    "stew: lock"
+                };
+                mirror.commit_files(id, &files, message)
             });
         match res {
             Ok(()) => {}
-            Err(e) if force => warnings.push(format!("no last lock (--force): {e}")),
+            Err(e) if force => warnings.push(format!("no last {what} (--force): {e}")),
             Err(e) => {
                 return Err(undo(
                     &mut warnings,
-                    fail!("writing its last lock failed, nothing taken down: {e}"),
+                    fail!("writing its last {what} failed, nothing taken down: {e}"),
                 ));
             }
         }

@@ -18,7 +18,7 @@ changes.
 
 | File | Written by | Holds |
 |---|---|---|
-| `stew.yaml` | stew at `new` (its `state:` at `set`); then you and agents | the state and what the board shows |
+| `stew.yaml` | stew at `new` (its `state:` at `set`, `down --done`); then you and agents | the state and what the board shows |
 | `LOG.md` | agents (stew writes the first line) | what happened, a line each |
 | `stew.lock` | stew only | the repos of the stew |
 | `BRIEF.md` | stew, at `new --brief` | what the stew started with |
@@ -40,8 +40,8 @@ from: brisk-otter        # the stew it was made from
   commands on it refuse.
 - A stew is **blocked** while a stew in its `needs` is not `done`.
 - Unknown keys are ignored, so the file can hold more. stew writes it at `new`; after
-  that only its `state:` line, at `stew set <id> state=…` (that line alone: every other
-  byte stays). Otherwise the state is changed by editing the file
+  that only its `state:` line, at `stew set <id> state=…` and `stew down <id> --done`
+  (that line alone: every other byte stays). Otherwise the state is changed by editing the file
   and committing.
 - A **deleted** stew is only hidden: it is on no board and in no warning, `stew status
   <id>` still shows it, and its branch stays. `stew set <id> state=backlog` brings it back.
@@ -113,7 +113,8 @@ A place looks the same on both:
 
 `stew down` takes a stew off its site. It refuses while anything in the place is not on a
 remote (commits, stashes, untracked or changed files, in `notes/` and every clone), and it
-writes the last lock first. The branch stays; `stew up` places it again.
+writes the last lock first; `--done` closes it, its state done in that commit. The branch
+stays; `stew up` places it again, with the state it finds.
 
 ## The other data
 

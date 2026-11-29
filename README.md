@@ -14,7 +14,7 @@ branch holds:
 
 | File | Writer | Holds |
 |---|---|---|
-| `stew.yaml` | stew at `new`, its `state:` line at `set`; then Georg and agents | `state`, `title`, `summary`, `needs`, `from` |
+| `stew.yaml` | stew at `new`, its `state:` line at `set` and `down --done`; then Georg and agents | `state`, `title`, `summary`, `needs`, `from` |
 | `LOG.md` | agents (stew writes the first line) | `- <date> <what happened>` |
 | `stew.lock` | stew only | each clone: name, remote, branch, commit |
 | `BRIEF.md` | stew at `new --brief` | what it started with |
@@ -22,8 +22,8 @@ branch holds:
 
 `stew.yaml` as `new` writes it: `state: active` (`backlog` with `--backlog`), then
 `title: '<title>'` and `from: <id>` only when there are ones. stew reads it leniently
-(unknown keys ignored); after `new` it writes only the `state:` line (`set`: that line
-alone, the rest of the file as it was). `state:` is required: a branch whose
+(unknown keys ignored); after `new` it writes only the `state:` line (`set`, `down
+--done`: that line alone, the rest of the file as it was). `state:` is required: a branch whose
 `stew.yaml` does not read (no YAML mapping, no `state:`) is a warning of `status` (from
 a box: only its own branch's) and is not listed. `state` is `backlog`, `active`,
 `done` or `deleted` (not on the board, no warning; `status <id>` shows it, the branch
@@ -46,7 +46,8 @@ first lock that names each repo and its remote (a branch and a commit come with 
 notes commit; a repo that can't be cloned fails after the id is claimed, and `stew up`
 tries again). After
 `down`'s pushed check the hub reads the clones once more (`lock.sh print`) and writes the
-last lock itself, as a commit on the branch's tip on the remote through its mirror, as it
+last lock itself (with `--done` and the state done, in the same commit), as a commit on
+the branch's tip on the remote through its mirror, as it
 does for `repo drop` of a stew that is not placed (no commit when the branch has that lock;
 a push that fails refuses `down`). A partial commit (`git commit <paths>`) leaves the lock
 to the next whole one; a lock the hook left staged is no finding of the pushed check.
@@ -60,7 +61,7 @@ site's boxes, which takes only a short list, see The hub) and knows its stew fro
 |---|---|
 | `new [repos…] [--title t] [--brief f] [--backlog] [--site s] [--start [--agent a] [--model m]]` | an id and its branch; placed unless `--backlog` (on `--site`, else the caller's own site, else the default; refused while a site can't be asked); `--start` an agent on the brief; prints the id |
 | `up <id> [--site s]` | placed already (a site has its place): started and reconnected; `--site` naming another site refuses. Else placed from its lock (a branch's head wins over the locked commit; a branch gone from its remote is cloned at the default, with a warning; a detached HEAD at its commit; a locked remote that can't be reached refuses, naming `stew repo drop`), refused while a site can't be asked |
-| `down <id> [--force]` | the pushed check, its machine forgotten by the hub's core, its agents and everything else in it stopped (bento: `cell stop`; on a host its hc core, and the processes still there are named), the site's sessions exported (refused only over its own), the check again, the last lock written on its branch by the hub, then off its site; HOME is left alone |
+| `down <id> [--force] [--done]` | the pushed check, its machine forgotten by the hub's core, its agents and everything else in it stopped (bento: `cell stop`; on a host its hc core, and the processes still there are named), the site's sessions exported (refused only over its own), the check again, the last lock written on its branch by the hub (`--done`: and `state: done`, in that commit; a refused `down` changes nothing), then off its site; HOME is left alone. `up` keeps the state it finds |
 | `set <id> state=<s>` | `backlog`, `active`, `done` or `deleted` (refused while placed); any other key is refused. Not placed: a commit on its branch through the hub's mirror; placed: a commit in its `notes/`, pushed from there (`src/scripts/set.sh`; refused on uncommitted changes to its `stew.yaml` or a push that does not go, which leaves `notes/` as it was; no hook, no other file). Host only |
 | `repo add [<id>] <repo>` | clone a repo into a placed stew (in a stew: its own) |
 | `repo drop [<id>] <repo> [--force]` | take a repo (its clone's name in the lock) out of a stew: placed, after that clone's pushed check, the clone removed (the next notes commit or `down` records the lock); not placed, a new lock on its branch through the hub's mirror |
