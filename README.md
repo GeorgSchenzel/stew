@@ -63,6 +63,8 @@ site's boxes, which takes only a short list, see The hub) and knows its stew fro
 | `up <id> [--site s]` | placed already (a site has its place): started and reconnected; `--site` naming another site refuses. Else placed from its lock (a branch's head wins over the locked commit; a branch gone from its remote is cloned at the default, with a warning; a detached HEAD at its commit; a locked remote that can't be reached refuses, naming `stew repo drop`), refused while a site can't be asked or its state is `deleted` |
 | `down <id> [--force] [--done]` | the pushed check, its machine forgotten by the hub's core, its agents and everything else in it stopped (bento: `cell stop`; on a host its hc core, and the processes still there are named), the site's sessions exported (refused only over its own), the check again, the last lock written on its branch by the hub (`--done`: and `state: done`, in that commit; a refused `down` changes nothing), then off its site; HOME is left alone. `up` keeps the state it finds |
 | `set <id> state=<s>` | `backlog`, `active`, `done` or `deleted` (refused while placed); any other key is refused. Not placed: a commit on its branch through the hub's mirror; placed: a commit in its `notes/`, pushed from there when that push carries it alone (`notes/` ahead of its remote already: committed, not pushed, a warning; `src/scripts/set.sh`; refused on uncommitted changes to its `stew.yaml` or a push that does not go, which leaves `notes/` as it was; no hook, no other file). Host only |
+| `push <id>` | a stew that is up: in each clone, then `notes/`, the branch it is on pushed to its upstream (one without: to origin, else its only remote, under its own name, its upstream set); never forced, a detached HEAD skipped, uncommitted files left and named (`down` still refuses them); a line per repo (`pushed`, `nothing to push`, `rejected: …`, `skipped: …`), refused (2) when one was rejected or failed (`src/scripts/sync.sh`) |
+| `pull <id>` | a stew that is up: in each clone, then `notes/`, its upstream's remote fetched and the branch fast-forwarded only (`merge --ff-only`: changed files git need not touch stay); diverged, changed files in the way, no upstream, detached: left as it is and named; a line per repo, refused (2) when a fetch failed |
 | `repo add [<id>] <repo>` | clone a repo into a placed stew (in a stew: its own) |
 | `repo drop [<id>] <repo> [--force]` | take a repo (its clone's name in the lock) out of a stew: placed, after that clone's pushed check, the clone removed (the next notes commit or `down` records the lock); not placed, a new lock on its branch through the hub's mirror |
 | `agent <id> [--agent a] [--model m] "<task>"` | an agent in a placed stew, a tab of its herdr space |
@@ -85,7 +87,7 @@ site=path`). The host's (`~/.local/state/stew/stew.sock`) is the host CLI's and 
 which every process in every cell reaches) reads the same request as a `proto::BoxCall`:
 `status` (the whole board, but of the branches' warnings only its own stew's), `repo ls`,
 `new` (`--backlog`, or placed; `--start`, `--agent`, `--model` allowed), `up`, `repo add`,
-`repo drop`, `agent`. That type has no `down`, `set`, `export`, `exec`
+`repo drop`, `agent`, `push` and `pull` (of its own stew only). That type has no `down`, `set`, `export`, `exec`
 or `enter`, no `--site` and no `--force`: a request with one of them does not parse and is
 refused as not available from a box. The site is the socket's, never the caller's word:
 `new` and `up` place there, and a stew a call names must be on that site or on none
@@ -103,7 +105,7 @@ stopped box's cells too, as `down`; a host site's dirs), asked each time: a site
 can't be asked is a warning in `status`, and `new` and `up` of a stew no site lists refuse
 naming it (it could be there); an id two sites list is an error naming both.
 
-- `src/ops.rs`: new, up, down, add, set, agent, export; `src/status.rs`: status (the board: its
+- `src/ops.rs`: new, up, down, add, set, push and pull, agent, export; `src/status.rs`: status (the board: its
   groups, order and what is busy, for the CLI and the panel alike) and repos;
   `src/show.rs`: how the CLI prints them; `src/notes.rs`: the stew's files.
 - `src/driver/`: sites. `bento`: one box (`box:`, default `stews`), each stew a cell of it
@@ -120,7 +122,7 @@ naming it (it could be there); an id two sites list is an error naming both.
   (notes with the hook, the clones), `lock.sh`, `inspect.sh` (the pushed check: fail-closed,
   never a ref or file changed, its fetched refs dropped even when stopped), `export.sh`,
   `set.sh` (`set`'s commit in a placed stew's `notes/`), `repos.sh` (status's repo state,
-  never a fetch).
+  never a fetch), `sync.sh` (`push`, `pull`).
 - `src/runtime.rs`: hc. The hub's core (`stew-hc.service`, hc's default session) gets each
   placed stew as a machine, reached through `stew exec <id> --no-start -- sh -c`, with one
   herdr space (a shell `stew-shell` labelled `herdr.space=stew`/`herdr.tab=shell`; each

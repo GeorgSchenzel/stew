@@ -138,6 +138,11 @@ fn a_box_site() {
     fs::write(bin.join("stopped"), "").unwrap();
     w.ok(&["status", "--json"]);
     assert_eq!(repos(&calls()), 0);
+    // nor pushed or pulled
+    let r = w.stew(&["push", &id]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(r.stderr.contains("is down on b"), "{}", r.stderr);
+    assert!(bin.join("stopped").exists());
     fs::remove_file(bin.join("stopped")).unwrap();
 
     // from inside the box, on its site's socket: `new` places on that site
@@ -149,6 +154,26 @@ fn a_box_site() {
         w.file(&sub, "stew.yaml").unwrap(),
         format!("state: active\ntitle: 'sub'\nfrom: {id}\n")
     );
+    // push and pull from a box: its own stew only
+    let r = w.stew_box(&["push", &id], &cell);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.stdout, "a: nothing to push\nnotes: nothing to push\n");
+    let r = w.stew_box(&["pull", &id], &cell);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.stdout, "a: up to date\nnotes: up to date\n");
+    for (args, cwd) in [
+        (&["push", &sub][..], &cell),
+        (&["pull", &sub], &cell),
+        (&["push", &id], &w.env.base),
+    ] {
+        let r = w.stew_box(args, cwd);
+        assert_eq!(r.code, 2, "{args:?}: {}", r.stderr);
+        assert!(
+            r.stderr.contains("from a box, only its own stew"),
+            "{args:?}: {}",
+            r.stderr
+        );
+    }
     // what is the host's to ask is not in a box's words
     let url = a.to_str().unwrap();
     for args in [

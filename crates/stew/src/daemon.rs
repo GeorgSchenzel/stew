@@ -162,6 +162,20 @@ impl Hub {
             ),
             // `up` refuses one placed on another site than the one named
             BoxCall::Up { id } => self.up(config, &id, Some(&site)),
+            BoxCall::Push { id } | BoxCall::Pull { id } if caller != Some(id.as_str()) => {
+                Err(Error::Refused(format!(
+                    "from a box, only its own stew is pushed and pulled ({})",
+                    caller.unwrap_or("this one runs in none")
+                )))
+            }
+            BoxCall::Push { id } => {
+                here(&id)?;
+                self.sync(config, &id, false)
+            }
+            BoxCall::Pull { id } => {
+                here(&id)?;
+                self.sync(config, &id, true)
+            }
             BoxCall::RepoAdd { id, repo } => {
                 let id = own(id.as_deref(), caller)?;
                 here(id)?;
@@ -214,6 +228,8 @@ impl Hub {
             Call::Up { id, site } => self.up(config, &id, site.as_deref()),
             Call::Down { id, force, done } => self.down(config, &id, force, done),
             Call::Set { id, key, value } => self.set(config, &id, &key, &value),
+            Call::Push { id } => self.sync(config, &id, false),
+            Call::Pull { id } => self.sync(config, &id, true),
             Call::RepoAdd { id, repo } => self.add(config, own(id.as_deref(), caller)?, &repo),
             Call::RepoDrop { id, repo, force } => {
                 self.drop_repo(config, own(id.as_deref(), caller)?, &repo, force)
@@ -487,6 +503,8 @@ mod tests {
             add,
             drop(false),
             agent,
+            Call::Push { id: id() },
+            Call::Pull { id: id() },
         ] {
             let l = line(call);
             assert!(parse_request::<BoxCall>(&l).is_ok(), "{l}");

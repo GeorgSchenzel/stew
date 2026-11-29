@@ -33,6 +33,9 @@ leaves the box, and the stew is only taken down once everything is pushed.
   has used (`stew repo ls` lists them; `owner/name` when two share a name).
 - `stew repo drop <repo>`: take a repo (its dir's name) out of this stew; refused while its
   clone has unpushed work.
+- `stew push <id>` / `stew pull <id>` (this stew's id): push, or fetch and fast-forward,
+  the branch every repo here and `notes/` is on, a line each (never forced; what it can't
+  do is named).
 - A repo no stew has used: find it with `gh` (GitHub) or `glab` (GitLab), which have this
   box's token (`gh repo list <owner>`, `gh search repos <words>`, `glab repo list`), then
   `stew repo add <url>`.

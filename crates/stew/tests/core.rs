@@ -869,3 +869,113 @@ fn down_done_closes_it() {
             .starts_with("state: done\n")
     );
 }
+
+/// `stew push <id>` and `stew pull <id>` of a stew that is up: each clone, then notes/, on
+/// its branch, a line each, never forced. Push: to its upstream, or (none) under its own
+/// name with its upstream set; a detached HEAD skipped; changed files named; a rejected push
+/// refuses (2). Pull: fetched, then fast-forward only; diverged, or changed files in the
+/// way: left as they are. A stew that is not placed: refused.
+#[test]
+fn push_and_pull() {
+    let w = World::new("");
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|n| w.env.remote(n, &["main"], "main"));
+    let urls = [&a, &b, &c, &d].map(|r| r.to_str().unwrap().to_string());
+    let id = w.new_stew(&[&urls[0], &urls[1], &urls[2], &urls[3]]);
+    let root = w.root(&id);
+    // someone else's commit on d's main, and on notes' branch
+    let elsewhere = |remote: &str, branch: &str, file: &str| {
+        let dir = w.env.base.join("elsewhere");
+        let _ = fs::remove_dir_all(&dir);
+        w.git(
+            &w.env.base,
+            &["clone", "-q", "-b", branch, remote, dir.to_str().unwrap()],
+        );
+        w.sh(
+            &dir,
+            &format!(
+                "echo theirs >> {file} && git add {file} && git commit -qm theirs && git push -q"
+            ),
+        );
+    };
+    elsewhere(&urls[3], "main", "README");
+    w.sh(&root, "cd a && git commit -q --allow-empty -m a");
+    w.sh(
+        &root,
+        "cd b && git checkout -qb feature/y && git commit -q --allow-empty -m b",
+    );
+    w.sh(&root, "cd c && git checkout -q --detach");
+    w.sh(
+        &root,
+        "cd d && git commit -q --allow-empty -m d && touch mine",
+    );
+    let short = w.git(&root.join("c"), &["rev-parse", "--short", "HEAD"]);
+
+    let r = w.stew(&["push", &id]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert_eq!(
+        r.stdout,
+        format!(
+            "a: pushed\nb: pushed (new on origin, its upstream)\nc: skipped: detached HEAD at {short}\nd: rejected: fetch first; not committed: mine\nnotes: nothing to push\n"
+        )
+    );
+    assert_eq!(
+        w.git(&a, &["rev-parse", "main"]),
+        w.git(&root.join("a"), &["rev-parse", "HEAD"])
+    );
+    assert_eq!(
+        w.git(&b, &["rev-parse", "feature/y"]),
+        w.git(&root.join("b"), &["rev-parse", "HEAD"])
+    );
+    assert_eq!(
+        w.git(&root.join("b"), &["rev-parse", "--abbrev-ref", "@{u}"]),
+        "origin/feature/y"
+    );
+
+    // pull: fast-forwards around changed files git need not touch, leaves the rest
+    elsewhere(&urls[0], "main", "README");
+    elsewhere(&urls[1], "feature/y", "README");
+    elsewhere(w.notes.to_str().unwrap(), &format!("stew/{id}"), "LOG.md");
+    w.sh(&root, "touch a/new && echo mine >> b/README");
+    let r = w.stew(&["pull", &id]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let lines: Vec<&str> = r.stdout.lines().collect();
+    assert_eq!(
+        lines[..4],
+        [
+            "a: fast-forwarded (1 commits)",
+            "b: left: not fast-forwarded: Your local changes to the following files would be overwritten by merge:",
+            &format!("c: skipped: detached HEAD at {short}"),
+            "d: left: diverged (1 ahead, 1 behind)",
+        ],
+        "{}",
+        r.stdout
+    );
+    assert_eq!(lines[4..], ["notes: fast-forwarded (1 commits)"]);
+    assert!(root.join("a/new").exists());
+    assert!(
+        fs::read_to_string(root.join("notes/LOG.md"))
+            .unwrap()
+            .ends_with("theirs\n")
+    );
+    assert!(w.sh(&root, "cat b/README").ends_with("mine\n"));
+
+    // nothing left to push: all of it said, exit 0
+    w.sh(
+        &root,
+        "rm a/new d/mine && git -C d reset -q --hard origin/main && git -C b checkout -q README",
+    );
+    let r = w.ok(&["push", &id]);
+    assert_eq!(
+        r.stdout,
+        format!(
+            "a: nothing to push\nb: nothing to push\nc: skipped: detached HEAD at {short}\nd: nothing to push\nnotes: nothing to push\n"
+        )
+    );
+
+    let later = w.new_stew(&["--backlog"]);
+    for what in ["push", "pull"] {
+        let r = w.stew(&[what, &later]);
+        assert_eq!(r.code, 2, "{}", r.stderr);
+        assert!(r.stderr.contains("is not placed"), "{}", r.stderr);
+    }
+}

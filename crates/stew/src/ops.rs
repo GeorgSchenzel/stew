@@ -1,5 +1,5 @@
-//! The hub's commands on stews: new, up, down, add, set, agent, export, and where `exec`
-//! and `enter` run. A stew is placed on the site that lists a place of its id (bento: a
+//! The hub's commands on stews: new, up, down, add, set, push and pull, agent, export, and
+//! where `exec` and `enter` run. A stew is placed on the site that lists a place of its id (bento: a
 //! cell, host: a dir); the hub keeps no record of it, it asks the sites. The daemon reaches
 //! a placed stew only through its site's driver; all git in clones and `notes/` runs where
 //! the stew lives, through `exec` (`inspect`).
@@ -13,7 +13,7 @@ use crate::daemon::{FETCH_TTL, Hub, progress};
 use crate::driver::{self, Driver, ExecOpts};
 use crate::error::{Error, Result, fail};
 use crate::id;
-use crate::inspect::{self, CLONE, LOCK, SET, sh};
+use crate::inspect::{self, CLONE, LOCK, SET, SYNC, sh};
 use crate::notes::{self, lock_yaml, parse_lock};
 use crate::proto::{LockEntry, Reply};
 use crate::refs::ls_remotes;
@@ -26,6 +26,9 @@ const ADD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// How long each of `set`'s steps in a placed stew may take (the second pushes).
 const SET_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// How long `push` and `pull` may take, all repos together.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// Marks a stew busy for one command, with what it is doing (status shows it); another
 /// command on it at once is refused. When it ends, the stew's repo state is read again.
@@ -646,6 +649,56 @@ impl Hub {
             );
         }
         Ok(Reply::Done { warnings })
+    }
+
+    /// `stew push` (`pull` false) or `stew pull` of a stew that is up: each clone and
+    /// `notes/` on its branch, never forced (`scripts/sync.sh`), a line each.
+    pub fn sync(&self, config: &Config, id: &str, pull: bool) -> Result<Reply> {
+        id::check(id)?;
+        let what = if pull { "pull" } else { "push" };
+        let sites = self.sites(config);
+        let (site, word) = match sites.find(id)? {
+            Some(at) => at,
+            None => {
+                sites.all_answered(&format!("sure where stew {id} is"))?;
+                return Err(Error::Refused(format!(
+                    "stew {id} is not placed: nothing to {what}"
+                )));
+            }
+        };
+        if word != "up" {
+            return Err(Error::Refused(format!(
+                "stew {id} is {word} on {site} (`stew up {id}` first)"
+            )));
+        }
+        let (_, driver) = self.driver(config, Some(site))?;
+        let _busy = self.busy(id, if pull { "pulling" } else { "pushing" })?;
+        progress(&format!("{id}: {what}ing its repos and notes/"));
+        let out = driver.exec(id, &sh(SYNC, &[what]), None, true, Some(SYNC_TIMEOUT))?;
+        if !out.ok() {
+            return Err(fail!("{what} in stew {id} failed: {}", out.reason()));
+        }
+        let (mut lines, mut failed, mut done) = (Vec::new(), false, false);
+        for line in out.stdout().lines() {
+            match line.split_at(line.len().min(2)) {
+                _ if done => return Err(fail!("{what} in stew {id}: unexpected output: {line}")),
+                _ if line == "DONE" => done = true,
+                ("O " | "S ", rest) => lines.push(rest.to_string()),
+                ("F ", rest) => {
+                    failed = true;
+                    lines.push(rest.to_string());
+                }
+                _ => return Err(fail!("{what} in stew {id}: unexpected output: {line}")),
+            }
+        }
+        if !done {
+            return Err(fail!("{what} in stew {id}: it ended early"));
+        }
+        Ok(Reply::Synced {
+            lines,
+            failed,
+            warnings: vec![],
+        })
     }
 
     /// A repo argument as a remote: a URL as it is (its https form), or a name (`name`, or

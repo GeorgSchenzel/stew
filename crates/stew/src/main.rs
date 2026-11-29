@@ -70,6 +70,11 @@ enum Cmd {
         #[arg(value_name = "KEY=VALUE")]
         pair: String,
     },
+    /// Push the branch each clone and notes/ of a stew that is up is on (one without an
+    /// upstream: under its own name, its upstream set); never forced
+    Push { id: String },
+    /// Fetch and fast-forward the branch each clone and notes/ of a stew that is up is on
+    Pull { id: String },
     /// A stew's repos: add, drop; the repos stews have used
     Repo {
         #[command(subcommand)]
@@ -243,6 +248,8 @@ fn run(cli: Cli) -> Result<u8> {
             let (key, value) = (key.into(), value.into());
             done(call(&paths, Call::Set { id, key, value })?)
         }
+        Cmd::Push { id } => synced(call(&paths, Call::Push { id })?),
+        Cmd::Pull { id } => synced(call(&paths, Call::Pull { id })?),
         Cmd::Repo {
             cmd: RepoCmd::Add { mut args },
         } => {
@@ -373,6 +380,24 @@ fn done(reply: Reply) -> Result<u8> {
         Reply::Done { warnings } => {
             warn(&warnings);
             Ok(0)
+        }
+        r => unexpected(r),
+    }
+}
+
+/// `push` and `pull`: a line per repo; refused (2) when one was rejected or failed.
+fn synced(reply: Reply) -> Result<u8> {
+    match reply {
+        Reply::Synced {
+            lines,
+            failed,
+            warnings,
+        } => {
+            warn(&warnings);
+            for l in lines {
+                println!("{}", printable(&l));
+            }
+            Ok(if failed { 2 } else { 0 })
         }
         r => unexpected(r),
     }

@@ -1,8 +1,8 @@
 //! stew's code that runs where a stew lives, through the driver's `exec`: the pushed check
 //! (`scripts/inspect.sh`), the clones and the notes hook (`scripts/clone.sh`), the lock
 //! (`scripts/lock.sh`: what the hook, `stew hook`, runs, and what `down` reads), `stew
-//! set`'s commit in `notes/` (`scripts/set.sh`), and the clones' state for status
-//! (`scripts/repos.sh`).
+//! set`'s commit in `notes/` (`scripts/set.sh`), the clones' state for status
+//! (`scripts/repos.sh`), and `stew push` and `pull` (`scripts/sync.sh`).
 //!
 //! "Everything is pushed" means, in every clone and `notes/`: no uncommitted changes, no
 //! untracked files, no stash, and every local branch's tip contained in some remote ref.
@@ -25,6 +25,7 @@ pub const CLONE: &str = include_str!("scripts/clone.sh");
 pub const LOCK: &str = include_str!("scripts/lock.sh");
 pub const SET: &str = include_str!("scripts/set.sh");
 pub const REPOS: &str = include_str!("scripts/repos.sh");
+pub const SYNC: &str = include_str!("scripts/sync.sh");
 
 /// How long the pushed check may take (it fetches every remote of every clone; a stalled
 /// connection fails sooner, inspect.sh sets low-speed limits).

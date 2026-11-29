@@ -96,6 +96,10 @@ pub enum Call {
         key: String,
         value: String,
     },
+    /// Pushes the branch each clone and `notes/` of an up stew is on.
+    Push { id: String },
+    /// Fetches, then fast-forwards, the branch each clone and `notes/` of an up stew is on.
+    Pull { id: String },
     /// Clones a repo into a placed stew (`id` none: the caller's own).
     RepoAdd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -148,7 +152,8 @@ pub enum Call {
 
 /// What a box may ask, on its site's socket: `Call` without what is the host's (`down`,
 /// `set`, `export`, `where`, any `site`, any `force`). The site is the socket's, so there is
-/// no field for one; a request with anything else in it does not parse.
+/// no field for one; a request with anything else in it does not parse. `push` and `pull`
+/// are of the caller's own stew only (`Hub::box_dispatch`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "call", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BoxCall {
@@ -169,6 +174,13 @@ pub enum BoxCall {
         model: Option<String>,
     },
     Up {
+        id: String,
+    },
+    /// Its own stew only.
+    Push {
+        id: String,
+    },
+    Pull {
         id: String,
     },
     RepoAdd {
@@ -224,6 +236,13 @@ pub enum Reply {
     /// `export`: a line per site (sessions, files written, or why it was skipped).
     Exported {
         lines: Vec<String>,
+        warnings: Vec<String>,
+    },
+    /// `push`, `pull`: a line per repo; `failed` when one was rejected or failed.
+    Synced {
+        lines: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        failed: bool,
         warnings: Vec<String>,
     },
     /// A command that has nothing else to say.
