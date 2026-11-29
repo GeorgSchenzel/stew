@@ -1,5 +1,5 @@
 //! `status` and `repo ls` on scratch remotes: the board by state, placement, blocked, done
-//! stews older than two weeks hidden, old branches without `state:` ignored, one stew in
+//! stews older than two weeks hidden, a `stew.yaml` that does not read reported, one stew in
 //! full; where a stew is placed comes from the sites (one `bento cell ls` per site, against
 //! a stand-in bento), and a site that can't be asked places nothing.
 
@@ -58,14 +58,8 @@ fn the_board() {
         3,
     );
     branch(&w, "old-done", "state: done\ntitle: Old\n", None, 20);
-    branch(
-        &w,
-        "old-model-k3fq",
-        "id: old-model-k3fq\ntitle: Old model\n",
-        None,
-        1,
-    );
     branch(&w, "broken-yak", "state: [\n", None, 1);
+    branch(&w, "stateless-yak", "title: No state\n", None, 1);
     w.start();
 
     let r = w.ok(&["status"]);
@@ -83,11 +77,13 @@ fn the_board() {
         "{board}"
     );
     assert!(
-        !board.contains("old-done") && !board.contains("old-model"),
+        !board.contains("old-done") && !board.contains("-yak"),
         "{board}"
     );
     assert!(
-        r.stderr.contains("stew/broken-yak: stew.yaml"),
+        r.stderr.contains("stew/broken-yak: stew.yaml")
+            && r.stderr
+                .contains("stew/stateless-yak: stew.yaml has no `state:`"),
         "{}",
         r.stderr
     );

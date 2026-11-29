@@ -36,20 +36,13 @@ pub struct Branch {
 }
 
 impl Branch {
-    /// Its `stew.yaml`; none when the branch is not a stew of this model (its `stew.yaml` has
-    /// no `state:`: an old stew, ignored everywhere, never migrated).
-    pub fn meta(&self) -> Result<Option<Meta>> {
+    pub fn meta(&self) -> Result<Meta> {
         parse_meta(self.files[0].as_deref().unwrap_or(""))
     }
 
-    /// Its lock, for a command on this stew: an error when it is not a stew of this model.
+    /// Its lock, for a command on this stew (whose `stew.yaml` must read).
     pub fn lock(&self) -> Result<Vec<LockEntry>> {
-        if self.meta()?.is_none() {
-            return Err(fail!(
-                "stew/{} is not a stew of this model: its stew.yaml has no `state:`",
-                self.id
-            ));
-        }
+        self.meta()?;
         parse_lock(self.files[1].as_deref().unwrap_or(""))
     }
 }

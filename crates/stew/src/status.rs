@@ -1,4 +1,4 @@
-//! `status`: every stew of the model from the notes mirror (fetched when older than
+//! `status`: every stew from the notes mirror (fetched when older than
 //! `FETCH_TTL`), with where it is placed and the site's word for it from the sites (one
 //! call each), its agents (one call to hc), and whether it is blocked (a `needs` that is not
 //! done), and what a command is doing to it right now. Done stews are listed for two weeks
@@ -79,8 +79,7 @@ impl Hub {
         let mut stews = Vec::new();
         for b in branches {
             let meta = match b.meta() {
-                Ok(Some(m)) => m,
-                Ok(None) => continue,
+                Ok(m) => m,
                 Err(e) => {
                     warnings.push(format!("stew/{}: {e}", b.id));
                     continue;

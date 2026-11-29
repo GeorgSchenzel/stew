@@ -292,19 +292,7 @@ fn up_down_up_rebuilds_from_the_lock() {
     assert_eq!(w.git(&root2.join("a"), &["branch", "--show-current"]), "");
     assert_eq!(w.placed()[&id]["site"], "t2");
 
-    // no such stew; an old branch without `state:` is not one
     assert_ne!(w.stew(&["up", "no-such"]).code, 0);
-    let old = w.env.base.join("old");
-    w.sh(
-        &w.env.base,
-        &format!(
-            "git init -q {o} && cd {o} && printf 'id: old-k3fq\\ntitle: Old\\n' > stew.yaml && git add . && git commit -qm old && git push -q {n} HEAD:refs/heads/stew/old-k3fq",
-            o = old.display(),
-            n = w.notes.display()
-        ),
-    );
-    let r = w.stew(&["up", "old-k3fq"]);
-    assert!(r.stderr.contains("no `state:`"), "{}", r.stderr);
 }
 
 /// `down` refuses whatever it would lose and leaves the stew placed; `--force` takes it

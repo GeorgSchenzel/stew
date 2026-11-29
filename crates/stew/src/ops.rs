@@ -579,7 +579,7 @@ impl Hub {
     pub fn used_repos(&self, config: &Config, warnings: &mut Vec<String>) -> Result<Vec<String>> {
         let mut out: Vec<String> = Vec::new();
         for b in self.branches(config, FETCH_TTL, warnings)? {
-            if !b.meta().is_ok_and(|m| m.is_some()) {
+            if b.meta().is_err() {
                 continue;
             }
             let Ok(lock) = parse_lock(b.files[1].as_deref().unwrap_or("")) else {

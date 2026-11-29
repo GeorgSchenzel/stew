@@ -20,8 +20,9 @@ branch holds:
 
 `stew.yaml` as `new` writes it: `state: active` (`backlog` with `--backlog`), then
 `title: '<title>'` and `from: <id>` only when there are ones. stew reads it leniently
-(unknown keys ignored) and never writes it again; a branch whose `stew.yaml` has no `state:`
-is not a stew (old stews are ignored, no migration). `state` is `backlog`, `active` or
+(unknown keys ignored) and never writes it again. `state:` is required: a branch whose
+`stew.yaml` does not read (no YAML mapping, no `state:`) is a warning of `status` and is
+not listed. `state` is `backlog`, `active` or
 `done`; a stew is blocked while a stew in its `needs` is not done.
 
 `stew.lock` is a YAML list, every value single-quoted, no `branch` when HEAD is detached:

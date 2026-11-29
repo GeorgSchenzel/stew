@@ -1,7 +1,7 @@
 //! A stew's files on its notes branch, as the tool knows them:
 //! - `stew.yaml`: written once at creation (`state`, `title` and `from` when there are
 //!   ones), then people's and agents'; read leniently (unknown keys ignored), never written
-//!   again. A branch whose `stew.yaml` has no `state:` is not a stew of this model.
+//!   again. `state:` is required.
 //! - `LOG.md`: agents' dated lines; the first one is the tool's, at creation.
 //! - `stew.lock`: the tool's only (`scripts/lock.sh`, the notes clone's pre-commit hook): each
 //!   clone's name, remote, branch and commit.
@@ -24,33 +24,27 @@ pub struct Meta {
     pub from: Option<String>,
 }
 
-/// `stew.yaml` as people and agents keep it: `None` when it has no `state:` (an old stew,
-/// ignored). A text that is no YAML mapping is an error. Scalars of any kind read as text; a
-/// `needs` may be one id or a list.
-pub fn parse_meta(text: &str) -> Result<Option<Meta>> {
+/// `stew.yaml` as people and agents keep it: a YAML mapping with a `state:`. Scalars of any
+/// kind read as text; a `needs` may be one id or a list.
+pub fn parse_meta(text: &str) -> Result<Meta> {
     let v: Value = serde_yaml::from_str(text).map_err(|e| fail!("stew.yaml: {e}"))?;
     let Value::Mapping(m) = v else {
-        return match v {
-            Value::Null => Ok(None),
-            _ => Err(fail!("stew.yaml is not a mapping")),
-        };
+        return Err(fail!("stew.yaml is not a mapping"));
     };
     let text = |key: &str| m.get(key).and_then(scalar);
-    let Some(state) = text("state") else {
-        return Ok(None);
-    };
+    let state = text("state").ok_or_else(|| fail!("stew.yaml has no `state:`"))?;
     let needs = match m.get("needs") {
         Some(Value::Sequence(s)) => s.iter().filter_map(scalar).collect(),
         Some(v) => scalar(v).into_iter().collect(),
         None => vec![],
     };
-    Ok(Some(Meta {
+    Ok(Meta {
         state,
         title: text("title"),
         summary: text("summary"),
         needs,
         from: text("from"),
-    }))
+    })
 }
 
 fn scalar(v: &Value) -> Option<String> {
@@ -135,23 +129,19 @@ mod tests {
         let m = parse_meta(
             "# mine\nstate: active\ntitle: 'Port: forwarding'\nsummary: |\n  Two\n  lines.\nneeds: [a-b, c-d]\nfrom: e-f\nmine: {x: 1}\n",
         )
-        .unwrap()
         .unwrap();
         assert_eq!(m.state, "active");
         assert_eq!(m.title.as_deref(), Some("Port: forwarding"));
         assert_eq!(m.summary.as_deref(), Some("Two\nlines."));
         assert_eq!(m.needs, ["a-b", "c-d"]);
         assert_eq!(m.from.as_deref(), Some("e-f"));
-        let m = parse_meta("state: done\nneeds: a-b\ntitle: 42\n")
-            .unwrap()
-            .unwrap();
+        let m = parse_meta("state: done\nneeds: a-b\ntitle: 42\n").unwrap();
         assert_eq!(
             (m.needs, m.title.as_deref()),
             (vec!["a-b".to_string()], Some("42"))
         );
-        // no state: not a stew of this model
-        assert_eq!(parse_meta("id: x-k3fq\ntitle: Old\n").unwrap(), None);
-        assert_eq!(parse_meta("").unwrap(), None);
+        assert!(parse_meta("title: No state\n").is_err());
+        assert!(parse_meta("").is_err());
         assert!(parse_meta("state: [").is_err());
         assert!(parse_meta("- a\n").is_err());
     }
@@ -163,7 +153,7 @@ mod tests {
             y,
             "state: active\ntitle: 'It''s a title: yes'\nfrom: calm-fox\n"
         );
-        let m = parse_meta(&y).unwrap().unwrap();
+        let m = parse_meta(&y).unwrap();
         assert_eq!(m.title.as_deref(), Some("It's a title: yes"));
         assert_eq!(initial_meta("backlog", None, None), "state: backlog\n");
         assert_eq!(initial_log("2026-11-28", None), "- 2026-11-28 created\n");
