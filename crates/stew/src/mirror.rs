@@ -9,16 +9,13 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::error::{Result, fail};
-use crate::git::{git, git_ok, git_transfer, git_with};
+use crate::git::{git, git_ok, git_transfer, git_with, identity};
 use crate::id;
 use crate::notes::{Meta, parse_lock, parse_meta};
 use crate::proto::LockEntry;
 
 /// How many ids to try before giving up.
 const CLAIM_ATTEMPTS: usize = 8;
-
-/// The claim commit's author when git has no identity configured.
-const IDENTITY: (&str, &str) = ("stew", "stew@localhost");
 
 /// The files of a branch the hub reads.
 pub const FILES: [&str; 3] = ["stew.yaml", "stew.lock", "LOG.md"];
@@ -160,7 +157,7 @@ impl Mirror {
         let out = git_with(
             &self.dir,
             ["commit-tree", &tree, "-m", subject],
-            &self.identity(),
+            &identity(&self.dir),
             None,
         )?;
         Ok(String::from_utf8_lossy(&out).trim().to_string())
@@ -195,7 +192,7 @@ impl Mirror {
             let out = git_with(
                 &self.dir,
                 ["commit-tree", &tree, "-p", &old, "-m", message],
-                &self.identity(),
+                &identity(&self.dir),
                 None,
             )?;
             Ok::<_, crate::error::Error>(Some(String::from_utf8_lossy(&out).trim().to_string()))
@@ -217,20 +214,6 @@ impl Mirror {
         .map_err(|e| fail!("cannot push stew/{id} (did it move meanwhile? try again): {e}"))?;
         git(&self.dir, ["update-ref", &refname, &commit])?;
         Ok(())
-    }
-
-    /// stew's own author when git has no identity configured.
-    fn identity(&self) -> Vec<(&'static str, &'static str)> {
-        if git_ok(&self.dir, ["config", "user.name"]) && git_ok(&self.dir, ["config", "user.email"])
-        {
-            return vec![];
-        }
-        vec![
-            ("GIT_AUTHOR_NAME", IDENTITY.0),
-            ("GIT_AUTHOR_EMAIL", IDENTITY.1),
-            ("GIT_COMMITTER_NAME", IDENTITY.0),
-            ("GIT_COMMITTER_EMAIL", IDENTITY.1),
-        ]
     }
 
     fn write<const N: usize>(&self, args: [&str; N], input: &[u8]) -> Result<String> {

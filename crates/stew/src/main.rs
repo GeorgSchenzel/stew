@@ -1,3 +1,4 @@
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
@@ -426,7 +427,7 @@ fn call(paths: &Paths, call: Call) -> Result<Reply> {
     let socket = socket(paths)?;
     let req = Request {
         stew: own_stew(),
-        progress: true,
+        progress: std::io::stderr().is_terminal(),
         ..Request::new(call)
     };
     let reply = stew::proto::call_with(&socket, &req, |l| eprintln!("stew: {}", printable(l)))

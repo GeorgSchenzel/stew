@@ -37,7 +37,9 @@ It is written by a pre-commit hook in the placed stew's `notes/` clone: one line
 stew hook`, which runs `src/scripts/lock.sh` as the `stew` on PATH has it (installed by
 stew in `notes/.git/stew-hooks/` and set by `core.hooksPath` in that clone's
 own config), so every notes commit records the clones beside it. `new` with repos writes a
-first lock from `git ls-remote` (each repo's default branch and its head commit). After
+first lock that names each repo and its remote (a branch and a commit come with the first
+notes commit; a repo that can't be cloned fails after the id is claimed, and `stew up`
+tries again). After
 `down`'s pushed check the hub reads the clones once more (`lock.sh print`) and writes the
 last lock itself, as a commit on the branch's tip on the remote through its mirror, as it
 does for `repo drop` of a stew that is not placed (no commit when the branch has that lock;
@@ -45,7 +47,7 @@ a push that fails refuses `down`). A partial commit (`git commit <paths>`) leave
 to the next whole one; a lock the hook left staged is no finding of the pushed check.
 
 ## Commands
-The same binary on the host and in a stew. In a stew it talks to `STEW_HUB`
+The same binary on the host and in a stew (on a terminal it prints the hub's steps as it goes). In a stew it talks to `STEW_HUB`
 (`unix:<socket>`; in a box the hub's socket for its site's boxes, which takes only a short
 list, see The hub) and knows its stew from its `notes/` branch.
 

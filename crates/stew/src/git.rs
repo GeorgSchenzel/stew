@@ -109,3 +109,19 @@ where
     let (cmd, _) = command(dir, args);
     run_command(cmd, None, Some(TIMEOUT)).is_ok_and(|(code, _, _)| code == 0)
 }
+
+/// stew's own author for a commit the hub makes in `dir`, for the half of the identity git
+/// has not configured there.
+pub fn identity(dir: &Path) -> Vec<(&'static str, &'static str)> {
+    let mut env = Vec::new();
+    if !git_ok(dir, ["config", "user.name"]) {
+        env.extend([("GIT_AUTHOR_NAME", "stew"), ("GIT_COMMITTER_NAME", "stew")]);
+    }
+    if !git_ok(dir, ["config", "user.email"]) {
+        env.extend([
+            ("GIT_AUTHOR_EMAIL", "stew@localhost"),
+            ("GIT_COMMITTER_EMAIL", "stew@localhost"),
+        ]);
+    }
+    env
+}

@@ -129,8 +129,6 @@ fn the_pushed_check_finds_what_would_be_lost() {
         ("submodule dirty", format!("cd a && git -c protocol.file.allow=always submodule add -q {} sub2 && git commit -qm sub && git push -q && echo s > sub2/new", remote_a.display()), "a/sub2: uncommitted"),
         ("notes gone", "rm -rf notes".into(), "notes: missing"),
         ("an unpushed tag in notes", "git -C notes tag n2".into(), "notes: tag n2 is on no remote"),
-        // of the notes remote only notes/' own branch counts: another stew's is not fetched
-        ("on another stew's branch only", "cd notes && git switch -qc side && echo s > s && git add s && git commit -qm s && git push -q origin side:stew/other && git switch -q stew/x".into(), "notes: branch side has 1 commit(s) on no remote"),
         // the check's own fetch must not rewrite or prune what it checks
         ("prune tags by config", "cd a && git config fetch.prune true && git config fetch.pruneTags true && echo c > c && git add c && git commit -qm c && git tag v2 && git reset -q --hard HEAD~1".into(), "tag v2 is on no remote"),
         ("prune by the remote's config", "cd a && git config remote.origin.prune true && git config remote.origin.pruneTags true && git tag v2".into(), "tag v2 is on no remote"),
@@ -177,6 +175,8 @@ fn the_pushed_check_passes_what_is_safe() {
     let cases: Vec<(&str, String)> = vec![
         ("clean", String::new()),
         // stew.lock is stew's own: `down` commits it
+        // on the notes remote, whichever branch: it is on a remote
+        ("on another stew's branch only", "cd notes && git switch -qc side && echo s > s && git add s && git commit -qm s && git push -q origin side:stew/other && git switch -q stew/x".into()),
         ("a staged stew.lock", "cd notes && echo x > stew.lock && git add stew.lock".into()),
         ("a pushed tag in notes", "cd notes && git tag -a n1 -m n1 && git push -q origin n1".into()),
         ("a changed stew.lock", "cd notes && echo x > stew.lock && git add stew.lock && git commit -qm l && git push -q && echo y > stew.lock".into()),

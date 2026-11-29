@@ -31,7 +31,8 @@ pub struct Request<C = Call> {
     /// the stew `repo add`/`drop` mean without one named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stew: Option<String>,
-    /// The client shows what the daemon is doing: `Reply::Progress` lines before the answer.
+    /// The client shows what the daemon is doing (its stderr is a terminal): `Reply::Progress`
+    /// lines before the answer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub progress: bool,
     #[serde(flatten)]

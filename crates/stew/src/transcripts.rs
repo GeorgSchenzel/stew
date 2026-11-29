@@ -39,7 +39,6 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const DAILY: i64 = 24 * 60 * 60;
 /// The branch the hub writes.
 const BRANCH: &str = "main";
-const IDENTITY: (&str, &str) = ("stew", "stew@localhost");
 
 /// A session's metadata, next to it as `<agent>-<session>.meta.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -410,7 +409,7 @@ impl Transcripts {
             }
         }
         git(&self.dir, ["add", "--all"])?;
-        let env = self.identity();
+        let env = crate::git::identity(&self.dir);
         git_with(
             &self.dir,
             ["commit", "--quiet", "-m", &format!("sessions {today}")],
@@ -418,23 +417,6 @@ impl Transcripts {
             None,
         )?;
         Ok(true)
-    }
-
-    fn identity(&self) -> Vec<(&'static str, &'static str)> {
-        let mut env = Vec::new();
-        if !git_ok(&self.dir, ["config", "user.name"]) {
-            env.extend([
-                ("GIT_AUTHOR_NAME", IDENTITY.0),
-                ("GIT_COMMITTER_NAME", IDENTITY.0),
-            ]);
-        }
-        if !git_ok(&self.dir, ["config", "user.email"]) {
-            env.extend([
-                ("GIT_AUTHOR_EMAIL", IDENTITY.1),
-                ("GIT_COMMITTER_EMAIL", IDENTITY.1),
-            ]);
-        }
-        env
     }
 
     /// Pushes local commits the remote lacks (after a rebase on what it has). Nothing to
@@ -458,7 +440,7 @@ impl Transcripts {
         if git_ok(&self.dir, ["rev-parse", "--verify", "--quiet", &theirs])
             && !git_ok(&self.dir, ["merge-base", "--is-ancestor", &theirs, "HEAD"])
         {
-            let env = self.identity();
+            let env = crate::git::identity(&self.dir);
             if let Err(e) = git_with(&self.dir, ["rebase", "--quiet", &theirs], &env, None) {
                 let _ = git(&self.dir, ["rebase", "--abort"]);
                 return Err(fail!("the transcripts repo has diverged: {e}"));

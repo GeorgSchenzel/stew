@@ -50,11 +50,9 @@ fn new_placed_and_backlog() {
         "state: active\ntitle: 'Port: it''s forwarding'\n"
     );
     assert_eq!(w.file(&id, "LOG.md").unwrap(), format!("- {day} created\n"));
-    let dev = w.git(&a, &["rev-parse", "dev"]);
-    assert_eq!(
-        w.file(&id, "stew.lock").unwrap(),
-        format!("- name: 'a'\n  remote: '{a_url}'\n  branch: 'dev'\n  commit: '{dev}'\n")
-    );
+    // the first lock: the repo; its branch and commit come with the first notes commit
+    let first = format!("- name: 'a'\n  remote: '{a_url}'\n");
+    assert_eq!(w.file(&id, "stew.lock").unwrap(), first);
     assert_eq!(tree(&w, &id), ["LOG.md", "stew.lock", "stew.yaml"]);
     let root = w.root(&id);
     assert_eq!(w.git(&root.join("a"), &["branch", "--show-current"]), "dev");
@@ -75,13 +73,13 @@ fn new_placed_and_backlog() {
     assert!(!w.root(&bare).exists());
     assert!(w.placed().get(&bare).is_none());
 
-    // backlog with a repo: the first lock from the remote, no clone anywhere
+    // backlog with a repo: the first lock, no clone anywhere
     let planned = w.new_stew(&["--backlog", "--title", "Later", a_url]);
     assert_eq!(
         w.file(&planned, "stew.yaml").unwrap(),
         "state: backlog\ntitle: 'Later'\n"
     );
-    assert!(w.file(&planned, "stew.lock").unwrap().contains(&dev));
+    assert_eq!(w.file(&planned, "stew.lock").unwrap(), first);
     assert!(!w.root(&planned).exists());
 
     // with a brief, from inside a stew: `from` is the caller's
@@ -108,7 +106,6 @@ fn new_placed_and_backlog() {
     let before = w.git(&w.notes, &["for-each-ref"]);
     for args in [
         &["new", "--backlog", "--site", "t2"][..],
-        &["new", "/nowhere/x.git"],
         &["new", "unknown-name"],
         &["new", "--site", "nope"],
         &["new", a_url, a_url],
@@ -117,6 +114,14 @@ fn new_placed_and_backlog() {
         assert_ne!(r.code, 0, "{args:?} must fail");
     }
     assert_eq!(w.git(&w.notes, &["for-each-ref"]), before);
+    // a repo that can't be cloned: the stew exists, not placed
+    let r = w.stew(&["new", "/nowhere/x.git"]);
+    assert_ne!(r.code, 0);
+    assert!(
+        r.stderr.contains("exists, but placing it failed"),
+        "{}",
+        r.stderr
+    );
 }
 
 /// Every notes commit records the clones beside `notes/` as they are: branch and commit,
@@ -549,8 +554,7 @@ fn a_place_is_a_placed_stew() {
     let id = w.new_stew(&[a.to_str().unwrap()]);
     let root = w.root(&id);
     w.sh(&root, "echo mine > notes/keep.txt");
-    let r = w.ok(&["up", &id]);
-    assert!(r.stderr.contains("starting it on t"), "{}", r.stderr);
+    w.ok(&["up", &id]);
     assert_eq!(
         fs::read_to_string(root.join("notes/keep.txt")).unwrap(),
         "mine\n"

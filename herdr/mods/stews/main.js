@@ -34,13 +34,8 @@ function agentName(a) {
   return live || a.program?.name || a.address;
 }
 
-// What stew said, its progress lines (`stew: <id>: …`, all before the answer) left out.
-function said(r, id) {
-  const lines = (r.stderr || r.stdout || "").trim().split("\n");
-  let i = 0;
-  while (i < lines.length - 1 && lines[i].startsWith(`stew: ${id}: `)) i++;
-  return lines.slice(i).slice(-12).join("\n") || `exit ${r.code}`;
-}
+// What stew said: its last lines.
+const said = (r) => (r.stderr || r.stdout || "").trim().split("\n").slice(-12).join("\n") || `exit ${r.code}`;
 
 export default class Stews extends View {
   init(_props, cx) {
@@ -85,7 +80,7 @@ export default class Stews extends View {
       try {
         const r = await exec("stew", [verb, s.id], { timeout: LONG });
         if (r.code !== 0) {
-          notify({ title: `stew ${verb} ${s.id}: ${r.code === 2 ? "refused" : "failed"}`, body: said(r, s.id), level: r.code === 2 ? "warning" : "error", timeout: 30000 });
+          notify({ title: `stew ${verb} ${s.id}: ${r.code === 2 ? "refused" : "failed"}`, body: said(r), level: r.code === 2 ? "warning" : "error", timeout: 30000 });
         }
       } catch (e) {
         notify({ title: `stew ${verb} ${s.id}`, body: String(e), level: "error" });

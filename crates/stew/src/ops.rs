@@ -167,22 +167,15 @@ impl Hub {
             .collect::<Result<Vec<_>>>()?;
         let dirs: Vec<String> = remotes.iter().map(|r| repo_name(r).to_string()).collect();
         check_dirs(&dirs)?;
-        let all = ls_remotes(&remotes.iter().map(String::as_str).collect::<Vec<_>>())
-            .into_iter()
-            .collect::<Result<Vec<_>>>()?;
-        // the first lock: each repo's default branch and its commit, as the remote has them
+        // the first lock: the repos it was made with (their branches and commits are the
+        // hook's to record, once it is placed)
         let lock: Vec<LockEntry> = dirs
             .iter()
             .zip(&remotes)
-            .zip(&all)
-            .map(|((dir, remote), refs)| {
-                let branch = refs.default_branch().map(String::from);
-                LockEntry {
-                    name: dir.clone(),
-                    remote: Some(remote.clone()),
-                    commit: branch.as_ref().map(|b| refs.branches[b].clone()),
-                    branch,
-                }
+            .map(|(dir, remote)| LockEntry {
+                name: dir.clone(),
+                remote: Some(remote.clone()),
+                ..LockEntry::default()
             })
             .collect();
 

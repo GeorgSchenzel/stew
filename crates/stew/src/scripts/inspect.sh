@@ -124,13 +124,6 @@ check_refs() {
 	i=0
 	for rem in $(G remote); do
 		i=$((i + 1))
-		# what is fetched: everything, but of notes/ only its own stew's branch (the notes
-		# remote has every stew's), its tags judged by what the remote lists
-		if [ -n "$only" ]; then
-			set -- "+refs/heads/$only:$NS/$i/heads/$only"
-		else
-			set -- "+refs/heads/*:$NS/$i/heads/*" "+refs/tags/*:$NS/$i/tags/*"
-		fi
 		url=$(G ls-remote --get-url "$rem" 2>/dev/null) || url=""
 		if ! survives "$url" "$base"; then
 			printf 'W %s: remote %s (%s) is removed with the stew; it does not count\n' "$label" "$rem" "$url"
@@ -140,7 +133,7 @@ check_refs() {
 			-c "remote.$rem.pruneTags=false" -c gc.auto=0 -c maintenance.auto=false \
 			-c fetch.writeCommitGraph=false -c submodule.recurse=false \
 			fetch -q --no-tags --no-write-fetch-head --refmap= --no-recurse-submodules "$rem" \
-			"$@" 2>&1); then
+			"+refs/heads/*:$NS/$i/heads/*" "+refs/tags/*:$NS/$i/tags/*" 2>&1); then
 			printf 'W %s: cannot fetch %s: %s\n' "$label" "$rem" "${out%%"$nl"*}"
 			continue
 		fi
@@ -148,17 +141,6 @@ check_refs() {
 		if ! out=$(G for-each-ref --format='%(objectname) %(refname)' "$NS/$i/" 2>&1); then
 			printf 'W %s: cannot list what %s has: %s\n' "$label" "$rem" "${out%%"$nl"*}"
 			continue
-		fi
-		if [ -n "$only" ]; then
-			if ! tags=$(G ls-remote --tags "$rem" 2>&1); then
-				printf 'W %s: cannot list the tags of %s: %s\n' "$label" "$rem" "${tags%%"$nl"*}"
-				continue
-			fi
-			while IFS="$tab" read -r sha ref; do
-				case $ref in refs/tags/*"^{}" | "") ;; *) rtags="$rtags$sha $ref$nl" ;; esac
-			done <<EOF
-$tags
-EOF
 		fi
 		counted=$((counted + 1))
 		while read -r sha ref; do
@@ -257,7 +239,6 @@ EOF
 check_module() (
 	d=$1
 	label=$2
-	only=""
 	base=$d
 	G() { g --git-dir="$d" -c core.bare=true "$@"; }
 	detached=""
@@ -279,12 +260,6 @@ check_repo() (
 	}
 	base=$top
 	G() { g -C "$top" "$@"; }
-	# notes/: only its own branch is fetched from the notes remote
-	only=""
-	if [ "$label" = notes ]; then
-		only=$(G symbolic-ref -q --short HEAD) || only=""
-		case $only in stew/*) ;; *) only="" ;; esac
-	fi
 	if G rev-parse -q --verify refs/stash >/dev/null; then
 		printf 'F %s: has a stash\n' "$label"
 	fi
