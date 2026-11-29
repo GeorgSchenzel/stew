@@ -63,7 +63,7 @@ fn new_placed_and_backlog() {
     assert!(hooks.ends_with("notes/.git/stew-hooks"), "{hooks}");
     assert!(Path::new(&hooks).join("pre-commit").is_file());
     assert_eq!(w.sh(&root.join("notes"), "git status --porcelain"), "");
-    assert_eq!(w.placed()[&id]["site"], "t");
+    assert_eq!(w.placed()[&id]["site"], "n/t");
 
     // backlog, nothing else: only the branch, `state: backlog`, no title, no lock
     let bare = w.new_stew(&["--backlog"]);
@@ -253,7 +253,7 @@ fn up_down_up_rebuilds_from_the_lock() {
         w.git(&root.join("notes"), &["config", "core.hooksPath"])
             .ends_with("stew-hooks")
     );
-    assert_eq!(w.placed()[&id]["site"], "t");
+    assert_eq!(w.placed()[&id]["site"], "n/t");
 
     // up again: placed already, only reconnected; elsewhere: refused
     w.ok(&["up", &id]);
@@ -288,7 +288,7 @@ fn up_down_up_rebuilds_from_the_lock() {
     );
     assert_eq!(head(&w, &root2.join("a")), main_head);
     assert_eq!(w.git(&root2.join("a"), &["branch", "--show-current"]), "");
-    assert_eq!(w.placed()[&id]["site"], "t2");
+    assert_eq!(w.placed()[&id]["site"], "n/t2");
 
     assert_ne!(w.stew(&["up", "no-such"]).code, 0);
 }
@@ -516,7 +516,7 @@ fn a_place_is_a_placed_stew() {
     let elsewhere = w.env.base.join("stews2");
     fs::create_dir_all(&elsewhere).unwrap();
     fs::rename(&root, elsewhere.join(&id)).unwrap();
-    assert_eq!(w.placed()[&id]["site"], "t2");
+    assert_eq!(w.placed()[&id]["site"], "n/t2");
     w.ok(&["up", &id]);
 }
 

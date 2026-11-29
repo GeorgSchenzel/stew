@@ -62,7 +62,7 @@ site's boxes, which takes only a short list, see The hub) and knows its stew fro
 | `repo add [<id>] <repo>` | clone a repo into a placed stew (in a stew: its own) |
 | `repo drop [<id>] <repo> [--force]` | take a repo (its clone's name in the lock) out of a stew: placed, after that clone's pushed check, the clone removed (the next notes commit or `down` records the lock); not placed, a new lock on its branch through the hub's mirror |
 | `agent <id> [--agent a] [--model m] "<task>"` | an agent in a placed stew, a tab of its herdr space |
-| `status [<id>] [--json]` | the board (by state; placement, blocked, summary, repos, last log line), or one stew in full (its log; while it is up, the TCP ports something listens on in it, each with its URL). `--json` is the board as the hub computes it for every view: `groups` (`active`, `backlog`, `done`, then any other state by name), each with its `stews` by their last commit, a stew with `busy` while a command works on it |
+| `status [<id>] [--json]` | the board (by state; placement as the site's full name `<node>/<site>`, blocked, summary, repos, last log line), or one stew in full (its log; while it is up, the TCP ports something listens on in it, each with its URL). `--json` is the board as the hub computes it for every view: `groups` (`active`, `backlog`, `done`, then any other state by name), each with its `stews` by their last commit, a stew with `busy` while a command works on it |
 | `repo ls` | the repos stews have used, from their locks |
 | `exec <id> [--no-start] [-t] -- cmd…`, `enter <id>` | run in a placed stew; a shell in it (an agent's terminal: `hc attach <id>/<name>`) |
 | `export [--push]` | every site's sessions to the transcripts repo (hourly) |
@@ -119,7 +119,8 @@ naming it (it could be there); an id two sites list is an error naming both.
   session there (in a box all of HOME; on a host what ran in the site's dir), claude's jsonl
   files and opencode's sessions, filed as `<id>/<agent>-<session>.json[l]` plus
   `.meta.json` by the stew whose root they ran under, the rest as
-  `unassigned/<site>/<project dir>/`; hourly
+  `unassigned/<node>/<site>/<project dir>/` (the site's full name: the repo is shared
+  between machines); hourly
   and at `down` (which refuses unless its own stew's sessions went), committed daily or at
   once. Claude's sub-agents (`<session>/subagents/<agent>.jsonl`) go to
   `<id>/claude-<session>/subagents/<agent>.jsonl`, with our `.meta.json` and claude's own as
@@ -139,11 +140,14 @@ naming it (it could be there); an id two sites list is an error naming both.
   the editor with `jsconfig.json`) is written by herdr-app and gitignored.
 
 ## Config
-`~/.config/stew/config.yaml` (with nix: `services.stew.settings`, Install): `artifacts:` (the notes repo), `transcripts:`,
+`~/.config/stew/config.yaml` (with nix: `services.stew.settings`, Install): `artifacts:`
+(the notes repo), `transcripts:`, `node:` (this device's name, default its hostname),
 `site:` (the default), `agent:`, `model:`, `sites:` (default `desktop: {driver: bento}`
 and `desktop-host: {driver: host}`), e.g. `{driver: bento, box: stews}`,
 `{driver: host, root: ~/projects/stews}`. Unknown keys are ignored at the top level and
-errors inside `sites:` and `host_sessions:`.
+errors inside `sites:` and `host_sessions:`. A site's full name is `<node>/<site>`: the
+board, `status --json` and the transcripts' paths use it, to tell machines apart; the
+command line and the config name a site by its own name (`--site bento`).
 
 `host_sessions: {claude: [~/.claude, ~/.claude-2]}` (off when absent) adds a host pass to
 `stew export` (hourly): every claude config dir listed has its `projects/` read (each real
@@ -151,7 +155,7 @@ dir once, however many configs link to it; no link below it followed; never writ
 sessions and sub-agents, no `tool-results/`. With it, **every claude conversation on the
 host goes into the transcripts repo**: one that ran in a host site's stew under that stew
 (as that site's pass files it, never twice), everything else under
-`unassigned/<host name>/<project dir>/`. opencode has no host pass. A problem in it is a
+`unassigned/<node>/<project dir>/`. opencode has no host pass. A problem in it is a
 warning, never a refusal of `down`.
 
 ## Install

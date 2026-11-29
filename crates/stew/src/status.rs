@@ -1,5 +1,6 @@
 //! `status`: every stew from the notes mirror (fetched when older than
-//! `FETCH_TTL`), with where it is placed and the site's word for it from the sites (one
+//! `FETCH_TTL`), with where it is placed (the site's full name, `<node>/<site>`) and the
+//! site's word for it from the sites (one
 //! call each), its agents (one call to hc), and whether it is blocked (a `needs` that is not
 //! done), and what a command is doing to it right now. Done stews are listed for two weeks
 //! after their last commit, and while they are placed. The board is the view every client
@@ -97,7 +98,7 @@ impl Hub {
             stews.push(Stew {
                 last: log.as_deref().and_then(last_line),
                 log: log.filter(|_| one == Some(b.id.as_str())),
-                site: at.map(|(s, _)| s.to_string()),
+                site: at.map(|(s, _)| config.full(s)),
                 live: at.map(|(_, w)| w.to_string()),
                 id: b.id,
                 state: meta.state,
@@ -149,7 +150,7 @@ impl Hub {
         if let [s] = &mut stews[..]
             && one.is_some()
             && s.live.as_deref() == Some("up")
-            && let Some(site) = &s.site
+            && let Ok(Some((site, _))) = sites.find(&s.id)
         {
             let (_, cfg) = config.site(Some(site))?;
             match driver::for_site(&cfg, &self.paths, &self.socket).ports(&s.id) {

@@ -150,7 +150,7 @@ mod tests {
             summary: Some("Forward\nwebsockets.".into()),
             needs: vec!["calm-fox".into()],
             blocked: vec!["calm-fox".into()],
-            site: Some("desktop".into()),
+            site: Some("desktop/bento".into()),
             live: Some("up".into()),
             repos: vec![
                 LockEntry {
@@ -182,7 +182,7 @@ mod tests {
             id: "old-yak".into(),
             state: "done".into(),
             title: Some("Old".into()),
-            site: Some("desktop".into()),
+            site: Some("desktop/bento".into()),
             live: Some("down".into()),
             busy: Some("taking down".into()),
             ..Stew::default()
@@ -195,13 +195,13 @@ mod tests {
         let groups = crate::status::board(vec![c.clone(), b, a.clone(), odd]);
         assert_eq!(
             board(&groups),
-            "active\n  brisk-otter  Port forwarding  [desktop up]  [blocked: calm-fox]  [claude-1 working]\n    Forward websockets.\n    repos: app@feat, lib@abcdef01\n    - 2026-11-28 ws works\nbacklog\n  calm-fox\ndone\n  old-yak  Old  [taking down…]  [desktop down, done: stew down old-yak]\nparked\n  odd-elk\n"
+            "active\n  brisk-otter  Port forwarding  [desktop/bento up]  [blocked: calm-fox]  [claude-1 working]\n    Forward websockets.\n    repos: app@feat, lib@abcdef01\n    - 2026-11-28 ws works\nbacklog\n  calm-fox\ndone\n  old-yak  Old  [taking down…]  [desktop/bento down, done: stew down old-yak]\nparked\n  odd-elk\n"
         );
         let full = full(&Stew {
             log: Some("- a\n- b\n".into()),
             ..a
         });
-        assert!(full.starts_with("brisk-otter  Port forwarding\nstate    active\nplaced   desktop (up)\nblocked  calm-fox\nneeds    calm-fox\nsummary  Forward\n         websockets.\n"), "{full}");
+        assert!(full.starts_with("brisk-otter  Port forwarding\nstate    active\nplaced   desktop/bento (up)\nblocked  calm-fox\nneeds    calm-fox\nsummary  Forward\n         websockets.\n"), "{full}");
         assert!(
             full.contains("repo     lib  -  (detached)  abcdef0123\n"),
             "{full}"

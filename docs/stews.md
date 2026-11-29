@@ -121,8 +121,12 @@ conversation, exported hourly and at `down`.
 <id>/<agent>-<session>.jsonl            a session that ran in that stew's place
 <id>/<agent>-<session>.meta.json
 <id>/claude-<session>/subagents/…       claude's sub-agents
-unassigned/<site>/<project dir>/…       sessions that ran outside every stew
+unassigned/<node>/<site>/<project dir>/…   sessions that ran outside every stew
+unassigned/<node>/<project dir>/…          on the host outside every site (`host_sessions:`)
 ```
+
+The transcripts repo is shared between machines: `<node>` is the device's name (`node:` in
+the config, default its hostname), and `<node>/<site>` a site's full name.
 
 ## Giving old work a stew
 

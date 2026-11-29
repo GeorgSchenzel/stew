@@ -191,8 +191,9 @@ pub struct Run {
     pub stderr: String,
 }
 
-/// A world with a hub: the notes remote, site `t` (the default: host in `<base>/stews`) and
-/// `t2` (host in `<base>/stews2`), and the transcripts remote; `extra` is more config.
+/// A world with a hub on node `n`: the notes remote, site `t` (the default: host in
+/// `<base>/stews`) and `t2` (host in `<base>/stews2`), and the transcripts remote; `extra`
+/// is more config.
 pub struct World {
     pub env: Env,
     pub notes: PathBuf,
@@ -220,7 +221,7 @@ impl World {
         env.write(
             ".config/stew/config.yaml",
             &format!(
-                "artifacts: {}\ntranscripts: {}\nsite: t\nsites:\n  t: {{driver: host, root: {}}}\n  t2: {{driver: host, root: {}2}}\n{extra}",
+                "artifacts: {}\ntranscripts: {}\nnode: n\nsite: t\nsites:\n  t: {{driver: host, root: {}}}\n  t2: {{driver: host, root: {}2}}\n{extra}",
                 notes.display(),
                 transcripts.display(),
                 stews.display(),

@@ -228,7 +228,7 @@ fn sessions_are_filed_by_the_stew_they_ran_in() {
     // unassigned: under the site's name and its project dir
     let project = enc(&w.stews);
     let meta = json(
-        &t.pushed(&format!("unassigned/t/{project}/claude-s5.meta.json"))
+        &t.pushed(&format!("unassigned/n/t/{project}/claude-s5.meta.json"))
             .unwrap(),
     );
     // unassigned: where it ran, as it is
@@ -508,7 +508,7 @@ fn down_waits_only_for_its_own_sessions() {
 }
 
 /// `host_sessions:`: the host's own claude sessions, from scratch config dirs: one outside
-/// every stew under `unassigned/<machine>/<project>/`, one in a host stew's root under that
+/// every stew under `unassigned/<node>/<project>/`, one in a host stew's root under that
 /// stew (once, however many dirs have it), a sub-agent with its session, a `projects` that
 /// is a link to another config's read once, links below it never followed, nothing
 /// written into them.
@@ -557,10 +557,8 @@ fn the_host_pass() {
     let before = listing(&c1);
 
     let out = w.ok(&["export", "--push"]);
-    let machine = fs::read_to_string("/proc/sys/kernel/hostname")
-        .unwrap()
-        .trim()
-        .to_string();
+    // the node's name (the world's `node: n`)
+    let machine = "n";
     // cfg1 (x, its sub-agent, y) and ~/.claude (y): cfg2's history is cfg1's
     assert!(
         out.stdout

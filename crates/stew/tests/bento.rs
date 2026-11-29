@@ -95,7 +95,7 @@ fn a_box_site() {
         )),
         "{c}"
     );
-    assert_eq!(w.placed()[&id]["site"], "b");
+    assert_eq!(w.placed()[&id]["site"], "n/b");
     calls();
 
     // status: one `cell ls` for the site
@@ -107,7 +107,7 @@ fn a_box_site() {
     let r = w.stew_box(&["new", "--title", "sub"], &cell);
     assert_eq!(r.code, 0, "{}", r.stderr);
     let sub = r.stdout.trim().to_string();
-    assert_eq!(w.placed()[&sub]["site"], "b");
+    assert_eq!(w.placed()[&sub]["site"], "n/b");
     assert_eq!(
         w.file(&sub, "stew.yaml").unwrap(),
         format!("state: active\ntitle: 'sub'\nfrom: {id}\n")
@@ -155,7 +155,7 @@ fn a_box_site() {
     let r = w.stew_box(&["new"], &host_root);
     assert_eq!(r.code, 0, "{}", r.stderr);
     let claimed = r.stdout.trim().to_string();
-    assert_eq!(w.placed()[&claimed]["site"], "b");
+    assert_eq!(w.placed()[&claimed]["site"], "n/b");
     // what changes no site works
     let r = w.stew_box(&["new", "--backlog", "--title", "later"], &cell);
     assert_eq!(r.code, 0, "{}", r.stderr);

@@ -224,9 +224,10 @@ fn project_of(dir: &str) -> String {
 }
 
 /// A site's filing of a session by the dir it ran in: under `base/<id>` that stew; else
-/// unassigned under `machine` (the site's name) and its project (claude's project dir, or
-/// the dir's), anywhere with `all` (a box, whose every session is the site's), else only
-/// under `base` (a host site: the rest of the host is not the site's).
+/// unassigned under `machine` (the site's full name, `<node>/<site>`) and its project
+/// (claude's project dir, or the dir's), anywhere with `all` (a box, whose every session is
+/// the site's), else only under `base` (a host site: the rest of the host is not the
+/// site's).
 fn site_filing(
     base: &str,
     dir: &str,
@@ -461,7 +462,7 @@ impl Transcripts {
 }
 
 /// Exports a site's sessions into the checkout (unassigned ones under `machine`, the
-/// site's name). The script runs on the site (`no_start`: not if it is stopped); `lock`
+/// site's full name). The script runs on the site (`no_start`: not if it is stopped); `lock`
 /// guards the checkout while files are written.
 pub fn export(
     tr: &Transcripts,
@@ -483,8 +484,9 @@ pub fn export(
 
 /// The host pass: every claude session of the host's claude config `dirs` (each `projects`
 /// dir read once, however many configs share it through a link), read here, never
-/// written. One that ran in a host site's dir (`sites`: name, dir) is filed as that site's
-/// pass files it (under its stew: never twice); the rest under `unassigned/<machine>/`.
+/// written. One that ran in a host site's dir (`sites`: full name, dir) is filed as that
+/// site's pass files it (under its stew: never twice); the rest under `unassigned/<machine>/`
+/// (the node).
 pub fn export_host(
     tr: &Transcripts,
     lock: &std::sync::Mutex<()>,

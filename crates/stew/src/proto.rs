@@ -266,7 +266,8 @@ pub struct Stew {
     pub blocked: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    /// The site it is placed on: the one that lists a place of its id.
+    /// The site it is placed on: the one that lists a place of its id, by its full name
+    /// (`<node>/<site>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
     /// Placed: the site's word for it (bento: `up`, `down` while its box is stopped; host:

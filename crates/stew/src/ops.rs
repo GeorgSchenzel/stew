@@ -732,7 +732,8 @@ impl Hub {
             ));
             return Ok(());
         };
-        let r = match transcripts::export(&tr, &self.transcripts, driver, site, false)? {
+        let full = config.full(site);
+        let r = match transcripts::export(&tr, &self.transcripts, driver, &full, false)? {
             Exported::NotRunning => return Err(fail!("the site is not running")),
             Exported::Done(r) => r,
         };
@@ -790,9 +791,10 @@ impl Hub {
                 // as the site's own pass sees its dir (`pwd -P`)
                 let base = std::fs::canonicalize(driver.base())
                     .map_or_else(|_| driver.base(), |p| p.to_string_lossy().into_owned());
-                host_sites.push((name.clone(), base));
+                host_sites.push((config.full(&name), base));
             }
-            match transcripts::export(&tr, &self.transcripts, driver.as_ref(), &name, true) {
+            let full = config.full(&name);
+            match transcripts::export(&tr, &self.transcripts, driver.as_ref(), &full, true) {
                 Ok(Exported::NotRunning) => lines.push(format!("{name}: not running, skipped")),
                 Ok(Exported::Done(r)) => {
                     for p in &r.problems {
@@ -817,7 +819,7 @@ impl Hub {
         }
         if let Some(host) = &config.host_sessions {
             let dirs: Vec<_> = host.claude.iter().map(|d| self.paths.expand(d)).collect();
-            let machine = hostname();
+            let machine = config.node();
             match transcripts::export_host(&tr, &self.transcripts, &dirs, &machine, &host_sites) {
                 Ok(r) => {
                     for p in &r.problems {
@@ -833,20 +835,6 @@ impl Hub {
         }
         self.publish(config, push, &mut warnings);
         Ok(Reply::Exported { lines, warnings })
-    }
-}
-
-/// This host's name (for its sessions' folder in the transcripts), `host` when it has none.
-fn hostname() -> String {
-    let mut buf = [0u8; 256];
-    // SAFETY: a plain syscall writing into a buffer of the length given
-    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
-    let name = String::from_utf8_lossy(buf.split(|&b| b == 0).next().unwrap_or_default())
-        .replace('/', "-");
-    if ok && !name.is_empty() {
-        name
-    } else {
-        "host".into()
     }
 }
 

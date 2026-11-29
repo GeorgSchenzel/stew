@@ -15,6 +15,8 @@ pub struct Config {
     pub artifacts: Option<String>,
     /// The transcripts repo.
     pub transcripts: Option<String>,
+    /// This device's name (default: its hostname): a site's full name is `<node>/<site>`.
+    pub node: Option<String>,
     /// The site stews are placed on when none is named.
     pub site: Option<String>,
     /// The agent `--start` and `agent` use when none is given (default `claude`).
@@ -90,6 +92,17 @@ impl Config {
         })
     }
 
+    /// This device's name: `node:`, else its hostname.
+    pub fn node(&self) -> String {
+        self.node.clone().unwrap_or_else(hostname)
+    }
+
+    /// A site's full name, `<node>/<site>`: what leaves this machine (the board, the
+    /// transcripts' paths) or tells machines apart.
+    pub fn full(&self, site: &str) -> String {
+        format!("{}/{site}", self.node())
+    }
+
     /// Every site: the configured ones, else the defaults.
     pub fn sites(&self) -> BTreeMap<String, Site> {
         self.sites.clone().unwrap_or_else(|| {
@@ -121,6 +134,20 @@ impl Config {
     }
 }
 
+/// This host's name, `host` when it has none.
+fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: a plain syscall writing into a buffer of the length given
+    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
+    let name = String::from_utf8_lossy(buf.split(|&b| b == 0).next().unwrap_or_default())
+        .replace('/', "-");
+    if ok && !name.is_empty() {
+        name
+    } else {
+        "host".into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +176,13 @@ mod tests {
         assert_eq!(c.host_sessions.unwrap().claude, ["~/.claude"]);
         assert!(Config::default().host_sessions.is_none());
         assert!(serde_yaml::from_str::<Config>("host_sessions: {opencode: [x]}").is_err());
+    }
+
+    #[test]
+    fn node_and_full_names() {
+        let c: Config = serde_yaml::from_str("node: laptop\n").unwrap();
+        assert_eq!(c.full("bento"), "laptop/bento");
+        let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+        assert_eq!(Config::default().node(), host.trim());
     }
 }
