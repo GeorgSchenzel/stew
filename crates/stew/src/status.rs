@@ -1,8 +1,10 @@
 //! `status`: every stew of the model from the notes mirror (fetched when older than
 //! `FETCH_TTL`), with where it is placed and the site's word for it from the sites (one
 //! call each), its agents (one call to hc), and whether it is blocked (a `needs` that is not
-//! done). Done stews are listed for two weeks after their last commit, and while they are
-//! placed. `repo ls`: the repos stews have used, from their locks.
+//! done), and what a command is doing to it right now. Done stews are listed for two weeks
+//! after their last commit, and while they are placed. The board is the view every client
+//! renders as it comes (`board`): the stews by state, in order. `repo ls`: the repos stews
+//! have used, from their locks.
 
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,12 +15,40 @@ use crate::driver;
 use crate::error::{Result, fail};
 use crate::id;
 use crate::notes::{last_line, parse_lock};
-use crate::proto::{Reply, Repo, Stew};
+use crate::proto::{Group, Reply, Repo, Stew};
 use crate::runtime::Hc;
 use crate::url::{owner_name, repo_name};
 
+/// The board's states in order; any other state comes after them, by name.
+const STATES: [&str; 3] = ["active", "backlog", "done"];
+
 /// How long a done stew stays listed after its last commit.
 pub const DONE_LISTED: i64 = 14 * 24 * 60 * 60;
+
+/// The board: the stews by state (`STATES`, then any other by name), each state's by its
+/// last commit, the most recent first.
+pub fn board(mut stews: Vec<Stew>) -> Vec<Group> {
+    let rank = |state: &str| {
+        STATES
+            .iter()
+            .position(|s| *s == state)
+            .unwrap_or(STATES.len())
+    };
+    stews.sort_by(|a, b| {
+        (rank(&a.state), &a.state, b.updated).cmp(&(rank(&b.state), &b.state, a.updated))
+    });
+    let mut groups: Vec<Group> = Vec::new();
+    for s in stews {
+        match groups.last_mut() {
+            Some(g) if g.state == s.state => g.stews.push(s),
+            _ => groups.push(Group {
+                state: s.state.clone(),
+                stews: vec![s],
+            }),
+        }
+    }
+    groups
+}
 
 fn now() -> i64 {
     SystemTime::now()
@@ -128,7 +158,14 @@ impl Hub {
                 Err(e) => warnings.push(format!("{}'s URLs: {e}", s.id)),
             }
         }
-        Ok(Reply::Status { stews, warnings })
+        let busy = self.busy_ids().clone();
+        for s in &mut stews {
+            s.busy = busy.get(&s.id).map(|doing| doing.to_string());
+        }
+        Ok(Reply::Status {
+            groups: board(stews),
+            warnings,
+        })
     }
 
     pub fn repos(&self, config: &Config) -> Result<Reply> {

@@ -144,6 +144,14 @@ impl Env {
     }
 }
 
+/// Every stew of `status --json`'s board, in its order.
+pub fn stews(board: &serde_json::Value) -> Vec<&serde_json::Value> {
+    let groups = board["groups"].as_array().unwrap().iter();
+    groups
+        .flat_map(|g| g["stews"].as_array().unwrap())
+        .collect()
+}
+
 /// Writes an executable script through a child process, so no fd of this process (which a
 /// fork in another test thread could inherit) holds it open for writing when it runs
 /// (`Text file busy`).
@@ -343,7 +351,7 @@ impl World {
         let r = self.ok(&["status", "--json"]);
         let v: serde_json::Value = serde_json::from_str(&r.stdout).unwrap();
         let mut out = serde_json::Map::new();
-        for s in v["stews"].as_array().unwrap() {
+        for s in stews(&v) {
             if !s["site"].is_null() {
                 out.insert(
                     s["id"].as_str().unwrap().into(),

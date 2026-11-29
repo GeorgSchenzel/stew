@@ -57,7 +57,7 @@ list, see The hub) and knows its stew from its `notes/` branch.
 | `repo add [<id>] <repo>` | clone a repo into a placed stew (in a stew: its own) |
 | `repo drop [<id>] <repo> [--force]` | take a repo (its clone's name in the lock) out of a stew: placed, after that clone's pushed check, the clone removed (the next notes commit or `down` records the lock); not placed, a new lock on its branch through the hub's mirror |
 | `agent <id> [--agent a] [--model m] "<task>"` | an agent in a placed stew, a tab of its herdr space |
-| `status [<id>] [--json]` | the board (by state; placement, blocked, summary, repos, last log line), or one stew in full (its log; while it is up, the TCP ports something listens on in it, each with its URL) |
+| `status [<id>] [--json]` | the board (by state; placement, blocked, summary, repos, last log line), or one stew in full (its log; while it is up, the TCP ports something listens on in it, each with its URL). `--json` is the board as the hub computes it for every view: `groups` (`active`, `backlog`, `done`, then any other state by name), each with its `stews` by their last commit, a stew with `busy` while a command works on it |
 | `repo ls` | the repos stews have used, from their locks |
 | `exec <id> [--no-start] [-t] -- cmd…`, `enter <id>`, `attach <id>/<name>` | run in a placed stew; an agent's terminal |
 | `export [--push]` | every site's sessions to the transcripts repo (hourly) |
@@ -94,7 +94,8 @@ can't be asked is a warning in `status`, and `new` and `up` of a stew no site li
 naming it (it could be there); an id two sites list is an error naming both. An older
 hub's `~/.local/state/stew/state.json` is ignored (and left there).
 
-- `src/ops.rs`: new, up, down, add, agent, export; `src/status.rs`: status and repos;
+- `src/ops.rs`: new, up, down, add, agent, export; `src/status.rs`: status (the board: its
+  groups, order and what is busy, for the CLI and the panel alike) and repos;
   `src/show.rs`: how the CLI prints them; `src/notes.rs`: the stew's files.
 - `src/driver/`: sites. `bento`: one box (`box:`, default `stews`), each stew a cell of it
   named by its id (`bento cell create <box> <id> -e HC_SESSION=stew-<id> -e
@@ -124,8 +125,8 @@ hub's `~/.local/state/stew/state.json` is ignored (and left there).
   the host's skills dir at each boot (`bento.skillsFrom`): what the host's agent has, the
   boxed agent has.
 - `herdr/`: herdr-app's `stews` panel and layout. The panel polls `stew status --json`
-  (every 5 s) and lists the stews by state (active, backlog, done; each by its last
-  commit): title and id, then the site, a blocked marker, the last log line. A placed stew
+  (every 5 s) and renders the board as it comes (the hub's groups, their order and
+  `busy`): title and id, then the site, a blocked marker, the last log line. A placed stew
   is a card with its agents and their sub-agents from herdr (its space is the machine
   named by its id); a click focuses the pane or the space. Its only actions: the play
   button on a stew that is not placed (`stew up`), and "Take down" on a placed one

@@ -264,20 +264,21 @@ fn run(cli: Cli) -> Result<u8> {
         },
         Cmd::Status { id, json } => {
             let one = id.is_some();
-            let Reply::Status { stews, warnings } = call(&paths, Call::Status { id })? else {
+            let Reply::Status { groups, warnings } = call(&paths, Call::Status { id })? else {
                 return Err(Error::Fail("unexpected reply from the daemon".into()));
             };
             warn(&warnings);
+            let stew = groups.first().and_then(|g| g.stews.first()).filter(|_| one);
             if json {
-                let v = match &stews[..] {
-                    [s] if one => serde_json::json!(s),
-                    _ => serde_json::json!({ "stews": stews }),
+                let v = match stew {
+                    Some(s) => serde_json::json!(s),
+                    None => serde_json::json!({ "groups": groups }),
                 };
                 println!("{}", serde_json::to_string_pretty(&v).expect("serializes"));
-            } else if one {
-                stews.iter().for_each(|s| print!("{}", show::full(s)));
+            } else if let Some(s) = stew {
+                print!("{}", show::full(s));
             } else {
-                print!("{}", show::board(&stews));
+                print!("{}", show::board(&groups));
             }
             Ok(0)
         }

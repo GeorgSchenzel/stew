@@ -190,12 +190,12 @@ fn agents_in_placed_stews() {
     let mut v = Value::Null;
     wait_for("the agents to report working", 20, || {
         v = serde_json::from_str(&w.ok(&["status", "--json"]).stdout).unwrap();
-        v["stews"][0]["agents"]
+        v["groups"][0]["stews"][0]["agents"]
             .as_array()
             .is_some_and(|a| a.len() == 2 && a.iter().all(|x| x["status"] == "working"))
     });
     assert_eq!(
-        v["stews"][0]["agents"][0]["address"],
+        v["groups"][0]["stews"][0]["agents"][0]["address"],
         format!("{id}/claude-1")
     );
     let board = w.ok(&["status"]).stdout;

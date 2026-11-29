@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// Bumped when a request or reply changes incompatibly.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 
 /// The longest request line the daemon reads (a brief travels inside one).
 pub const MAX_REQUEST: u64 = 4 << 20;
@@ -204,9 +204,9 @@ pub enum Reply {
         address: String,
         warnings: Vec<String>,
     },
-    /// `status`.
+    /// `status`: the board (one stew: a group with it alone).
     Status {
-        stews: Vec<Stew>,
+        groups: Vec<Group>,
         warnings: Vec<String>,
     },
     /// `repo ls`.
@@ -241,6 +241,14 @@ pub enum Reply {
     },
 }
 
+/// The board's stews of one state, in the order every view shows them: the most recent
+/// last commit first.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub state: String,
+    pub stews: Vec<Stew>,
+}
+
 /// A stew as status shows it: its `stew.yaml`, its lock, the last line of its log, and
 /// where it is placed.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -266,6 +274,9 @@ pub struct Stew {
     /// `up`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<String>,
+    /// What a command of the hub is doing to it right now (`placing`, `taking down`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy: Option<String>,
     #[serde(default)]
     pub repos: Vec<LockEntry>,
     /// The last line of its `LOG.md`.

@@ -24,7 +24,8 @@ use crate::url::{looks_like_url, normalize, owner_name, repo_name};
 /// How long `repo add`'s clone may take.
 const ADD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
-/// Marks a stew busy for one command; another command on it at once is refused.
+/// Marks a stew busy for one command, with what it is doing (status shows it); another
+/// command on it at once is refused.
 struct Busy<'a> {
     hub: &'a Hub,
     id: String,
@@ -61,10 +62,12 @@ struct Checkout {
 }
 
 impl Hub {
-    fn busy(&self, id: &str) -> Result<Busy<'_>> {
-        if !self.busy_ids().insert(id.to_string()) {
-            return Err(fail!("stew {id} is busy with another command"));
+    fn busy(&self, id: &str, doing: &'static str) -> Result<Busy<'_>> {
+        let mut busy = self.busy_ids();
+        if let Some(with) = busy.get(id) {
+            return Err(fail!("stew {id} is busy with another command ({with})"));
         }
+        busy.insert(id.to_string(), doing);
         Ok(Busy {
             hub: self,
             id: id.to_string(),
@@ -226,7 +229,7 @@ impl Hub {
                 commit: String::new(),
             })
             .collect();
-        let busy = self.busy(&id)?;
+        let busy = self.busy(&id, "placing")?;
         self.place(
             &id,
             &site,
@@ -264,7 +267,7 @@ impl Hub {
         let mut warnings = Vec::new();
         // from asking the sites (and reading its lock) to placing it, one command on it at a
         // time (a `repo drop` meanwhile would be undone)
-        let _busy = self.busy(id)?;
+        let _busy = self.busy(id, "bringing up")?;
         let sites = self.sites(config);
         if let Some((on, _)) = sites.find(id)? {
             if site.is_some_and(|s| s != on) {
@@ -367,7 +370,7 @@ impl Hub {
     pub fn down(&self, config: &Config, id: &str, force: bool) -> Result<Reply> {
         let (site, driver) = self.placed_driver(config, id)?;
         let driver = driver.as_ref();
-        let _busy = self.busy(id)?;
+        let _busy = self.busy(id, "taking down")?;
         let mut warnings = Vec::new();
 
         // a first check: a refusal here changes nothing
@@ -460,7 +463,7 @@ impl Hub {
         let remote = self.resolve(config, repo, &mut warnings)?;
         let dir = repo_name(&remote).to_string();
         check_dirs(std::slice::from_ref(&dir))?;
-        let _busy = self.busy(id)?;
+        let _busy = self.busy(id, "adding a repo")?;
         progress(&format!("{id}: cloning {dir}"));
         // never a prompt, never forever
         let argv = [
@@ -491,7 +494,7 @@ impl Hub {
         let mut warnings = Vec::new();
         let Some(site) = self.placed(config, id)? else {
             // as `up` from reading the lock to placing it: one at a time
-            let _busy = self.busy(id)?;
+            let _busy = self.busy(id, "dropping a repo")?;
             let mirror = self.mirror(config)?;
             let _last = self.mirror_lock();
             mirror.ensure()?;
@@ -518,7 +521,7 @@ impl Hub {
         };
         let (_, driver) = self.driver(config, Some(&site))?;
         let driver = driver.as_ref();
-        let _busy = self.busy(id)?;
+        let _busy = self.busy(id, "dropping a repo")?;
         progress(&format!(
             "{id}: checking that everything in {name} is pushed"
         ));
@@ -618,7 +621,7 @@ impl Hub {
         let root = driver.root(id)?;
         {
             // starting and connecting are one command at a time; `hc run` is not
-            let _busy = self.busy(id)?;
+            let _busy = self.busy(id, "starting an agent")?;
             progress(&format!("{id}: starting (when stopped) and connecting"));
             warnings.extend(driver.start(id)?);
             Hc.connect(id, &runtime::via(id), &root)?;

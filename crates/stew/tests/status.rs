@@ -33,11 +33,7 @@ fn json(w: &World, args: &[&str]) -> Value {
 }
 
 fn find<'a>(v: &'a Value, id: &str) -> Option<&'a Value> {
-    v["stews"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["id"] == id)
+    common::stews(v).into_iter().find(|s| s["id"] == id)
 }
 
 #[test]
@@ -96,7 +92,15 @@ fn the_board() {
         r.stderr
     );
 
+    // the same board for every view: the states in order, each with its stews
     let v = json(&w, &["status", "--json"]);
+    let states: Vec<&str> = v["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["active", "backlog", "done"]);
     let s = find(&v, &id).unwrap();
     assert_eq!(s["state"], "active");
     assert_eq!(

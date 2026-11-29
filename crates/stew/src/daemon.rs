@@ -9,7 +9,7 @@
 //! `LISTEN_FDNAMES`: `host`, else the name of the site whose boxes' socket it is).
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io::{BufReader, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -44,8 +44,8 @@ pub struct Hub {
     mirror: Mutex<Option<Instant>>,
     /// Guards the transcripts checkout.
     pub transcripts: Mutex<()>,
-    /// Stews a command is working on.
-    busy: Mutex<BTreeSet<String>>,
+    /// Stews a command is working on, each with what it is doing.
+    busy: Mutex<BTreeMap<String, &'static str>>,
 }
 
 /// How old the mirror may be for status, `repo ls` and resolving a repo's name.
@@ -58,7 +58,7 @@ impl Hub {
             socket,
             mirror: Mutex::new(None),
             transcripts: Mutex::new(()),
-            busy: Mutex::new(BTreeSet::new()),
+            busy: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -66,7 +66,7 @@ impl Hub {
         self.mirror.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    pub fn busy_ids(&self) -> MutexGuard<'_, BTreeSet<String>> {
+    pub fn busy_ids(&self) -> MutexGuard<'_, BTreeMap<String, &'static str>> {
         self.busy.lock().unwrap_or_else(|p| p.into_inner())
     }
 

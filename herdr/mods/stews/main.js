@@ -1,7 +1,7 @@
-// Stews by board state (active, backlog, done), each by recency. A placed stew is a card with
-// its agents inside; one that is not placed has a play button (`stew up`), a placed one a
-// "Take down" that runs `stew down` on a second click. The list comes from
-// `stew status --json`; agents and their status from Herdr.
+// The board as `stew status --json` gives it: the stews by state, in the hub's order, each
+// with what the hub is doing to it. A placed stew is a card with its agents inside; one that
+// is not placed has a play button (`stew up`), a placed one a "Take down" that runs
+// `stew down` on a second click. Agents and their status come from Herdr.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -10,7 +10,6 @@ import { agents, terminals, spaces, run, exec, theme, notify, setAgentOrder, foc
 const POLL = 5000;
 // up builds and clones, down checks and exports: give them herdr's longest wait.
 const LONG = 600000;
-const STATES = ["active", "backlog", "done"];
 
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 const top = (sts) => sts.reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
@@ -45,9 +44,8 @@ function said(r, id) {
 
 export default class Stews extends View {
   init(_props, cx) {
-    this.stews = [];
+    this.groups = [];
     this.problem = null;
-    this.busy = {}; // id -> what stew is doing to it
     this.armed = null; // the stew whose "Take down" was clicked once
     this.folded = new Set(); // agents with their sub-agents folded away
     this.refresh(cx);
@@ -61,15 +59,15 @@ export default class Stews extends View {
       try {
         const r = await exec("stew", ["status", "--json"], { timeout: 20000 });
         if (r.code === 0) {
-          this.stews = JSON.parse(r.stdout).stews ?? [];
+          this.groups = JSON.parse(r.stdout).groups ?? [];
           this.problem = null;
         } else {
           // the daemon not running, a version it refuses: its last line
-          this.stews = [];
+          this.groups = [];
           this.problem = (r.stderr || r.stdout).trim().split("\n").pop().replace(/^stew: /, "") || `exit ${r.code}`;
         }
       } catch (e) {
-        this.stews = [];
+        this.groups = [];
         this.problem = String(e);
       }
       this.asking = false;
@@ -77,12 +75,12 @@ export default class Stews extends View {
     });
   }
 
-  // `stew <verb> <id>`, the row busy meanwhile; what goes wrong becomes a toast.
-  act(cx, verb, s, doing) {
-    if (this.busy[s.id]) return;
-    this.busy[s.id] = doing;
+  // `stew <verb> <id>`; what goes wrong becomes a toast. The row is busy while the hub says
+  // so (asked again once the command has had time to reach it).
+  act(cx, verb, s) {
     this.armed = null;
     cx.notify();
+    cx.timer.after(300, (cx) => this.refresh(cx));
     cx.spawn(async (cx) => {
       try {
         const r = await exec("stew", [verb, s.id], { timeout: LONG });
@@ -92,15 +90,13 @@ export default class Stews extends View {
       } catch (e) {
         notify({ title: `stew ${verb} ${s.id}`, body: String(e), level: "error" });
       }
-      delete this.busy[s.id];
-      cx.notify();
       this.refresh(cx);
     });
   }
 
   // The first click arms it for a few seconds, the second takes the stew down.
   down(cx, s) {
-    if (this.armed === s.id) return this.act(cx, "down", s, "taking down");
+    if (this.armed === s.id) return this.act(cx, "down", s);
     this.armed = s.id;
     cx.notify();
     cx.timer.after(4000, (cx) => {
@@ -172,7 +168,7 @@ export default class Stews extends View {
   // marker, the last log line or the summary, and its button.
   stewHead(t, s, mine) {
     const up = s.live === "up";
-    const busy = this.busy[s.id];
+    const busy = s.busy;
     const armed = this.armed === s.id;
     const st = top(mine.map((a) => a.status));
     const where = s.site && (s.live && !up ? `${s.site} (${s.live})` : s.site);
@@ -198,7 +194,7 @@ export default class Stews extends View {
       .when(!busy && !s.site, (el) => el.child(div().id(`up-${s.id}`).flex_none().p(3).rounded(5)
         .text_color(t.muted).hover((el) => el.bg(t.raised).text_color(t.foreground))
         .tooltip("Place it (stew up)")
-        .on_click((_e, cx) => { cx.stop_propagation(); this.act(cx, "up", s, "placing"); })
+        .on_click((_e, cx) => { cx.stop_propagation(); this.act(cx, "up", s); })
         .child(svg("mods/stews/play.svg").size(12))))
       .when(!busy && Boolean(s.site), (el) => el.child(div().id(`down-${s.id}`).flex_none().px(5).h(16).rounded(4)
         .flex().items_center().text_size(10.5)
@@ -257,19 +253,14 @@ export default class Stews extends View {
       });
       return this.card(t, s, space, mine, agentRows);
     };
-    // the board's columns, then any other state stew.yaml names
-    const states = [...STATES, ...new Set(this.stews.map((s) => s.state).filter((s) => !STATES.includes(s)))];
-    const rows = states.flatMap((state) => {
-      const these = this.stews.filter((s) => s.state === state).sort((a, b) => b.updated - a.updated);
-      return these.length ? [this.section(t, state, these.length), ...these.map(item)] : [];
-    });
+    const rows = this.groups.flatMap((g) => [this.section(t, g.state, g.stews.length), ...g.stews.map(item)]);
     setAgentOrder(order);
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       .child(h_flex().px(16).h(36).pt(10).flex_none().items_center()
         .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Stews")))
       .when(Boolean(this.problem), (el) => el.child(div().id("problem").px(16).text_size(12).text_color(t.blocked).truncate()
         .tooltip(this.problem).child(this.problem)))
-      .when(!this.problem && !this.stews.length, (el) => el.child(div().px(16).text_size(12).text_color(t.dim)
+      .when(!this.problem && !this.groups.length, (el) => el.child(div().px(16).text_size(12).text_color(t.dim)
         .child("No stews yet: `stew new` makes one.")))
       .child(v_flex().id("stews-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(rows));
   }

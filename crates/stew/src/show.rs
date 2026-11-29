@@ -1,10 +1,7 @@
-//! How the CLI prints status: the board as compact text, one stew in full. What stews
-//! write goes through `printable`.
+//! How the CLI prints status: the board as compact text, in the hub's grouping and order,
+//! and one stew in full. What stews write goes through `printable`.
 
-use crate::proto::{LockEntry, Stew};
-
-/// The board's columns in order; any other state comes after them, by name.
-const COLUMNS: [&str; 3] = ["active", "backlog", "done"];
+use crate::proto::{Group, LockEntry, Stew};
 
 /// `text` without control characters (C0, C1, DEL) except newlines: titles, logs and
 /// agents' status are written in stews, and an escape sequence must not reach the terminal
@@ -28,9 +25,12 @@ fn repo(e: &LockEntry) -> String {
     }
 }
 
-/// Its markers: where it is placed, blocked by what, its agents.
+/// Its markers: what is being done to it, where it is placed, blocked by what, its agents.
 fn markers(s: &Stew) -> String {
     let mut m = String::new();
+    if let Some(doing) = &s.busy {
+        m.push_str(&format!("  [{doing}…]"));
+    }
     if let Some(site) = &s.site {
         let live = s.live.as_deref().unwrap_or("?");
         if s.state == "done" {
@@ -51,24 +51,11 @@ fn markers(s: &Stew) -> String {
 
 /// The board: under each state a stew per entry, its id, title and markers, then its
 /// summary, its repos and its last log line, each on a line of its own when it has one.
-pub fn board(stews: &[Stew]) -> String {
-    let mut states: Vec<&str> = COLUMNS.to_vec();
-    let mut others: Vec<&str> = stews
-        .iter()
-        .map(|s| s.state.as_str())
-        .filter(|s| !COLUMNS.contains(s))
-        .collect();
-    others.sort();
-    others.dedup();
-    states.extend(others);
+pub fn board(groups: &[Group]) -> String {
     let mut out = String::new();
-    for state in states {
-        let mut column = stews.iter().filter(|s| s.state == state).peekable();
-        if column.peek().is_none() {
-            continue;
-        }
-        out.push_str(&format!("{state}\n"));
-        for s in column {
+    for g in groups {
+        out.push_str(&format!("{}\n", g.state));
+        for s in &g.stews {
             let title = s.title.as_deref().map(one_line).unwrap_or_default();
             let line = format!("  {}  {title}{}", s.id, markers(s));
             out.push_str(line.trim_end());
@@ -197,6 +184,7 @@ mod tests {
             title: Some("Old".into()),
             site: Some("desktop".into()),
             live: Some("down".into()),
+            busy: Some("taking down".into()),
             ..Stew::default()
         };
         let odd = Stew {
@@ -204,9 +192,10 @@ mod tests {
             state: "parked".into(),
             ..Stew::default()
         };
+        let groups = crate::status::board(vec![c.clone(), b, a.clone(), odd]);
         assert_eq!(
-            board(&[c.clone(), b, a.clone(), odd]),
-            "active\n  brisk-otter  Port forwarding  [desktop up]  [blocked: calm-fox]  [claude-1 working]\n    Forward websockets.\n    repos: app@feat, lib@abcdef01\n    - 2026-11-28 ws works\nbacklog\n  calm-fox\ndone\n  old-yak  Old  [desktop down, done: stew down old-yak]\nparked\n  odd-elk\n"
+            board(&groups),
+            "active\n  brisk-otter  Port forwarding  [desktop up]  [blocked: calm-fox]  [claude-1 working]\n    Forward websockets.\n    repos: app@feat, lib@abcdef01\n    - 2026-11-28 ws works\nbacklog\n  calm-fox\ndone\n  old-yak  Old  [taking down…]  [desktop down, done: stew down old-yak]\nparked\n  odd-elk\n"
         );
         let full = full(&Stew {
             log: Some("- a\n- b\n".into()),

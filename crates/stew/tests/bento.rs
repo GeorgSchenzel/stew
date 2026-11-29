@@ -100,7 +100,7 @@ fn a_box_site() {
 
     // status: one `cell ls` for the site
     let v: serde_json::Value = serde_json::from_str(&w.ok(&["status", "--json"]).stdout).unwrap();
-    assert_eq!(v["stews"][0]["live"], "up");
+    assert_eq!(v["groups"][0]["stews"][0]["live"], "up");
     assert_eq!(calls().matches("cell ls").count(), 1);
 
     // from inside the box, on its site's socket: `new` places on that site
