@@ -143,10 +143,13 @@ naming it (it could be there); an id two sites list is an error naming both.
   (every 5 s) and renders the board as it comes (the hub's groups, their order and
   `busy`): title and id, then the site, a blocked marker, the last log line. A placed stew
   is a card with its agents and their sub-agents from herdr (its space is the machine
-  named by its id); a click focuses the pane or the space. Its only actions: the play
-  button on a stew that is not placed (`stew up`), and "Take down" on a placed one
-  (`stew down`, on a second click; a refusal is a toast with stew's words). The board
-  state is changed in `stew.yaml`, not here. `gpui-kit.d.ts` (the mod API's types, for
+  named by its id); a click focuses the pane or the space. Its actions: the play button
+  on a stew that is not placed (`stew up`); a right-click menu (a Popover of the panel's
+  own), not placed: Open, Move to backlog / Make active, Delete… (confirmed; `stew set <id>
+  state=deleted`), placed: Close… (confirmed; `stew down <id> --done`), Take down (`stew
+  down`), Add repo… (a URL or name; `stew repo add`), Move to backlog / Make active (`stew
+  set <id> state=…`); and the + in its header, `stew new` (no title, no repos: placed on
+  the default site). A refusal is a toast with stew's words. `gpui-kit.d.ts` (the mod API's types, for
   the editor with `jsconfig.json`) is written by herdr-app and gitignored.
 
 ## Config

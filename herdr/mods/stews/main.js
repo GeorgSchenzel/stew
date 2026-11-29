@@ -1,10 +1,13 @@
 // The board as `stew status --json` gives it: the stews by state, in the hub's order, each
 // with what the hub is doing to it. A placed stew is a card with its agents inside; one that
-// is not placed has a play button (`stew up`), a placed one a "Take down" that runs
-// `stew down` on a second click. Agents and their status come from Herdr.
+// is not placed has a play button (`stew up`). A right-click opens a stew's menu (a Popover
+// of this mod's own: Herdr's menu mod has only its items): not placed, Open, its state,
+// Delete… (`stew set <id> state=deleted`); placed, Close… (`stew down <id> --done`), Take
+// down, Add repo… (`stew repo add`), its state. The + in the header is `stew new`. What stew
+// refuses is a toast. Agents and their status come from Herdr.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, Popover, InputState, Input } from "gpui-base";
 import { agents, terminals, spaces, run, exec, theme, notify, setAgentOrder, focused } from "herdr";
 
 const POLL = 5000;
@@ -41,7 +44,10 @@ export default class Stews extends View {
   init(_props, cx) {
     this.groups = [];
     this.problem = null;
-    this.armed = null; // the stew whose "Take down" was clicked once
+    this.menu = null; // the stew whose menu is open: { id, step } (step: "close", "delete", "add")
+    this.making = false; // a `stew new` from the +
+    this.repo = InputState.new({ placeholder: "A URL, or a repo's name" });
+    this.repo.on("submit", (_e, cx) => this.addRepo(cx));
     this.folded = new Set(); // agents with their sub-agents folded away
     this.refresh(cx);
     cx.timer.every(POLL, (cx) => this.refresh(cx));
@@ -70,33 +76,114 @@ export default class Stews extends View {
     });
   }
 
-  // `stew <verb> <id>`; what goes wrong becomes a toast. The row is busy while the hub says
-  // so (asked again once the command has had time to reach it).
-  act(cx, verb, s) {
-    this.armed = null;
+  // `stew <args…>`; what goes wrong becomes a toast. The row is busy while the hub says so
+  // (asked again once the command has had time to reach it); `then` runs when it ends.
+  act(cx, args, then) {
+    this.menu = null;
     cx.notify();
-    cx.timer.after(300, (cx) => this.refresh(cx));
+    const what = `stew ${args.join(" ")}`;
+    for (const ms of [300, 1500]) cx.timer.after(ms, (cx) => this.refresh(cx));
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("stew", [verb, s.id], { timeout: LONG });
+        const r = await exec("stew", args, { timeout: LONG });
         if (r.code !== 0) {
-          notify({ title: `stew ${verb} ${s.id}: ${r.code === 2 ? "refused" : "failed"}`, body: said(r), level: r.code === 2 ? "warning" : "error", timeout: 30000 });
+          notify({ title: `${what}: ${r.code === 2 ? "refused" : "failed"}`, body: said(r), level: r.code === 2 ? "warning" : "error", timeout: 30000 });
         }
       } catch (e) {
-        notify({ title: `stew ${verb} ${s.id}`, body: String(e), level: "error" });
+        notify({ title: what, body: String(e), level: "error" });
       }
+      then?.();
       this.refresh(cx);
     });
   }
 
-  // The first click arms it for a few seconds, the second takes the stew down.
-  down(cx, s) {
-    if (this.armed === s.id) return this.act(cx, "down", s);
-    this.armed = s.id;
+  // The +: a new stew, no title, no repos, on the default site (stew says when there is none).
+  make(cx) {
+    if (this.making) return;
+    this.making = true;
+    this.act(cx, ["new"], () => { this.making = false; });
+  }
+
+  addRepo(cx) {
+    const repo = this.repo.value().trim();
+    const id = this.menu?.id;
+    if (repo && id) this.act(cx, ["repo", "add", id, repo]);
+  }
+
+  // A step of the menu in place of its items: a confirmation, or the repo to add.
+  step(cx, s, step) {
+    this.menu = { id: s.id, step };
+    if (step === "add") {
+      this.repo.set_value("");
+      this.repo.focus();
+      cx.timer.after(100, () => this.repo.focus());
+    }
     cx.notify();
-    cx.timer.after(4000, (cx) => {
-      if (this.armed === s.id) { this.armed = null; cx.notify(); }
-    });
+  }
+
+  // A stew's menu: [label, what it does].
+  items(s) {
+    const states = s.state === "backlog" ? ["active"] : s.state === "active" ? ["backlog"] : ["backlog", "active"];
+    const set = states.map((st) => [st === "backlog" ? "Move to backlog" : "Make active", (cx) => this.act(cx, ["set", s.id, `state=${st}`])]);
+    if (!s.site) {
+      return [["Open", (cx) => this.act(cx, ["up", s.id])], ...set, ["Delete…", (cx) => this.step(cx, s, "delete")]];
+    }
+    return [
+      ["Close…", (cx) => this.step(cx, s, "close")],
+      ["Take down", (cx) => this.act(cx, ["down", s.id])],
+      ["Add repo…", (cx) => this.step(cx, s, "add")],
+      ...set,
+    ];
+  }
+
+  button(t, id, label, primary, onClick) {
+    return h_flex().id(id).h(28).px(12).items_center().rounded(7).border_1()
+      .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
+      .text_color(primary ? t.solid_foreground : t.foreground).text_size(12).cursor_pointer()
+      .hover((el) => el.opacity(0.88)).on_click((_e, cx) => onClick(cx)).child(label);
+  }
+
+  menuBody(t, s) {
+    const step = this.menu?.step;
+    const name = s.title ? `${s.title} (${s.id})` : s.id;
+    const box = v_flex().id(`menu-${s.id}-body`).p(5).rounded(8).bg(t.popover).border_1().border_color(t.border).text_size(12.8).text_color(t.foreground);
+    const cancel = (cx) => { this.menu = null; cx.notify(); };
+    if (step === "close" || step === "delete") {
+      const [title, detail, label, args] = step === "close"
+        ? [`Close ${name}?`, "Takes it off its site (refused while anything in it is not pushed) and sets its state to done.", "Close", ["down", s.id, "--done"]]
+        : [`Delete ${name}?`, `It is hidden from the board; its branch stays (stew set ${s.id} state=backlog brings it back).`, "Delete", ["set", s.id, "state=deleted"]];
+      return box.w(280).p(12).gap(10)
+        .child(div().text_size(13.5).font_semibold().child(title))
+        .child(div().text_size(12).text_color(t.muted).child(detail))
+        .child(h_flex().gap(8).justify_end()
+          .child(this.button(t, "menu-no", "Cancel", false, cancel))
+          .child(this.button(t, "menu-yes", label, true, (cx) => this.act(cx, args))));
+    }
+    if (step === "add") {
+      return box.w(300).p(12).gap(10)
+        .child(div().text_size(13.5).font_semibold().child(`Add a repo to ${name}`))
+        .child(Input.new(this.repo).h(32).px(8).rounded(7).border_1().border_color(t.accent).bg(t.background).text_size(12.5))
+        .child(h_flex().gap(8).justify_end()
+          .child(this.button(t, "menu-no", "Cancel", false, cancel))
+          .child(this.button(t, "menu-yes", "Add", true, (cx) => this.addRepo(cx))));
+    }
+    return box.w(200).children(this.items(s).map(([label, run], i) => h_flex().id(`menu-${s.id}-${i}`).h(29).px(8).rounded(6).items_center()
+      .cursor_pointer().hover((el) => el.bg(t.hover))
+      .on_click((_e, cx) => run(cx))
+      .child(label)));
+  }
+
+  // `trigger` with the stew's menu on a right-click.
+  withMenu(t, s, trigger) {
+    const open = this.menu?.id === s.id;
+    return Popover.new(`menu-${s.id}`).mouse_button("right").anchor("top_left")
+      .open(open)
+      .on_open_change((now, cx) => {
+        this.menu = now ? { id: s.id, step: null } : null;
+        cx.notify();
+      })
+      .trigger(trigger)
+      .content(open ? this.menuBody(t, s) : div());
   }
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
@@ -160,11 +247,10 @@ export default class Stews extends View {
   }
 
   // Two lines: the title with its id on the right; under it where it is placed, a blocked
-  // marker, the last log line or the summary, and its button.
+  // marker, the last log line or the summary, and (not placed) its play button.
   stewHead(t, s, mine) {
     const up = s.live === "up";
     const busy = s.busy;
-    const armed = this.armed === s.id;
     const st = top(mine.map((a) => a.status));
     const where = s.site && (s.live && !up ? `${s.site} (${s.live})` : s.site);
     const line = (s.last ?? "").replace(/^- /, "") || s.summary;
@@ -189,35 +275,29 @@ export default class Stews extends View {
       .when(!busy && !s.site, (el) => el.child(div().id(`up-${s.id}`).flex_none().p(3).rounded(5)
         .text_color(t.muted).hover((el) => el.bg(t.raised).text_color(t.foreground))
         .tooltip("Place it (stew up)")
-        .on_click((_e, cx) => { cx.stop_propagation(); this.act(cx, "up", s); })
-        .child(svg("mods/stews/play.svg").size(12))))
-      .when(!busy && Boolean(s.site), (el) => el.child(div().id(`down-${s.id}`).flex_none().px(5).h(16).rounded(4)
-        .flex().items_center().text_size(10.5)
-        .text_color(armed ? t.blocked : s.state === "done" ? t.foreground : t.dim)
-        .hover((el) => el.bg(t.raised).text_color(armed ? t.blocked : t.foreground))
-        .tooltip("Take it off its site (stew down: refuses on unpushed work)")
-        .on_click((_e, cx) => { cx.stop_propagation(); this.down(cx, s); })
-        .child(armed ? "Click again" : "Take down")));
+        .on_click((_e, cx) => { cx.stop_propagation(); this.act(cx, ["up", s.id]); })
+        .child(svg("mods/stews/play.svg").size(12))));
     return v_flex().gap(2).child(first).child(second);
   }
 
-  // A placed stew: a card, its agents inside under a line. Click: its space.
+  // A placed stew: a card, its agents inside under a line. Click: its space; right-click: its
+  // menu.
   card(t, s, space, mine, agentRows) {
     const on = Boolean(space?.active);
     return v_flex().id(`stew-${s.id}`).mb(6).flex_none().rounded(10).overflow_hidden()
       .bg(t.background).border_1().border_color(on ? t.accent : t.border)
-      .child(div().id(`head-${s.id}`).px(10).py(8)
+      .child(this.withMenu(t, s, div().id(`head-${s.id}`).px(10).py(8)
         .when(Boolean(space), (el) => el.cursor_pointer().hover((el) => el.bg(t.hover))
           .on_click(() => run("space.select", { id: space.id })))
-        .child(this.stewHead(t, s, mine)))
+        .child(this.stewHead(t, s, mine))))
       .when(agentRows.length > 0, (el) => el.child(v_flex().py(3).border_t(1).border_color(t.border).children(agentRows)));
   }
 
-  // A stew that is not placed: a plain row.
+  // A stew that is not placed: a plain row; right-click: its menu.
   row(t, s) {
-    return div().id(`stew-${s.id}`).px(10).py(6).flex_none().rounded(8)
+    return this.withMenu(t, s, div().id(`stew-${s.id}`).px(10).py(6).flex_none().rounded(8)
       .hover((el) => el.bg(t.hover))
-      .child(this.stewHead(t, s, []));
+      .child(this.stewHead(t, s, [])));
   }
 
   section(t, id, n) {
@@ -251,12 +331,19 @@ export default class Stews extends View {
     const rows = this.groups.flatMap((g) => [this.section(t, g.state, g.stews.length), ...g.stews.map(item)]);
     setAgentOrder(order);
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
-      .child(h_flex().px(16).h(36).pt(10).flex_none().items_center()
-        .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Stews")))
+      .child(h_flex().pl(16).pr(14).h(36).pt(10).flex_none().items_center()
+        .child(div().flex_1().text_size(11.5).font_medium().text_color(t.dim).child("Stews"))
+        .child(div().id("new-stew").flex_none().p(3).rounded(5).text_color(t.muted)
+          .hover((el) => el.bg(t.raised).text_color(t.foreground))
+          .tooltip("A new stew, placed on the default site (stew new)")
+          .on_click((_e, cx) => this.make(cx))
+          .child(this.making
+            ? svg("mods/workspace-chrome/spinner.svg").size(13).text_color(t.muted).spin(900)
+            : svg("mods/workspace-chrome/plus.svg").size(13))))
       .when(Boolean(this.problem), (el) => el.child(div().id("problem").px(16).text_size(12).text_color(t.blocked).truncate()
         .tooltip(this.problem).child(this.problem)))
       .when(!this.problem && !this.groups.length, (el) => el.child(div().px(16).text_size(12).text_color(t.dim)
-        .child("No stews yet: `stew new` makes one.")))
+        .child("No stews yet: + (`stew new`) makes one.")))
       .child(v_flex().id("stews-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(rows));
   }
 }
