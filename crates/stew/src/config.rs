@@ -17,8 +17,8 @@ pub struct Config {
     pub transcripts: Option<String>,
     /// This device's name (default: its hostname): a site's full name is `<node>/<site>`.
     pub node: Option<String>,
-    /// The site stews are placed on when none is named.
-    pub site: Option<String>,
+    /// The site stews are placed on when none is named (with one site: that one).
+    pub default_site: Option<String>,
     /// The agent `--start` and `agent` use when none is given (default `claude`).
     pub agent: Option<String>,
     /// The model for that agent (passed through as `--model`).
@@ -57,9 +57,6 @@ pub enum DriverKind {
     Bento,
     Host,
 }
-
-/// The site used when none is named and the config names none.
-pub const DEFAULT_SITE: &str = "desktop";
 
 /// The box of a bento site that names none.
 pub const DEFAULT_BOX: &str = "stews";
@@ -108,26 +105,35 @@ impl Config {
         self.sites.clone().unwrap_or_default()
     }
 
-    /// The named site, or the default one; none configured: a word that stews can only be
-    /// branches here.
+    /// The named site, else `default_site:`, else the only one; none configured: a word
+    /// that stews can only be branches here.
     pub fn site(&self, name: Option<&str>) -> Result<(String, Site)> {
-        if self.sites().is_empty() {
-            return Err(fail!(
-                "no site is configured (`sites:` in ~/.config/stew/config.yaml): stews are made with --backlog only"
-            ));
-        }
-        let name = name
-            .or(self.site.as_deref())
-            .unwrap_or(DEFAULT_SITE)
-            .to_string();
-        match self.sites().remove(&name) {
+        let mut sites = self.sites();
+        let names = || sites_list(&self.sites());
+        let name = match (name.or(self.default_site.as_deref()), sites.len()) {
+            (_, 0) => {
+                return Err(fail!(
+                    "no site is configured (`sites:` in ~/.config/stew/config.yaml): stews are made with --backlog only"
+                ));
+            }
+            (Some(n), _) => n.to_string(),
+            (None, 1) => sites.keys().next().cloned().unwrap_or_default(),
+            (None, _) => {
+                return Err(fail!(
+                    "which site? there are several ({}) and no `default_site:`: name one with --site",
+                    names()
+                ));
+            }
+        };
+        match sites.remove(&name) {
             Some(s) => Ok((name, s)),
-            None => Err(fail!(
-                "no site '{name}' (sites: {})",
-                self.sites().into_keys().collect::<Vec<_>>().join(", ")
-            )),
+            None => Err(fail!("no site '{name}' (sites: {})", names())),
         }
     }
+}
+
+fn sites_list(sites: &BTreeMap<String, Site>) -> String {
+    sites.keys().cloned().collect::<Vec<_>>().join(", ")
 }
 
 /// This host's name, `host` when it has none.
@@ -151,13 +157,21 @@ mod tests {
     #[test]
     fn parses() {
         let c: Config = serde_yaml::from_str(
-            "artifacts: git@gitlab.com:a/notes.git\nsite: desktop\nextra: 1\nsites: {desktop: {driver: bento}}\n",
+            "artifacts: git@gitlab.com:a/notes.git\nextra: 1\nsites: {bento: {driver: bento}}\n",
         )
         .unwrap();
         assert_eq!(c.artifacts.as_deref(), Some("git@gitlab.com:a/notes.git"));
-        assert_eq!(c.site(None).unwrap().0, "desktop");
+        // one site: the default
+        assert_eq!(c.site(None).unwrap().0, "bento");
         assert_eq!(c.site(None).unwrap().1.driver, DriverKind::Bento);
         assert!(c.site(Some("nope")).is_err());
+        // several and no default_site: which one is the caller's to say (`site:` is no key)
+        let c: Config =
+            serde_yaml::from_str("site: b\nsites: {b: {driver: bento}, h: {driver: host}}\n")
+                .unwrap();
+        let e = c.site(None).unwrap_err().to_string();
+        assert!(e.contains("several (b, h)") && e.contains("--site"), "{e}");
+        assert_eq!(c.site(Some("h")).unwrap().0, "h");
         // no `sites:`, or none in it: no site
         for text in ["artifacts: x\n", "sites: {}\n", "sites:\n"] {
             let c: Config = serde_yaml::from_str(text).unwrap();
@@ -167,7 +181,7 @@ mod tests {
             assert!(c.site(Some("bento")).is_err());
         }
         let c: Config = serde_yaml::from_str(
-            "sites:\n  h: {driver: host, root: /x}\n  d: {driver: bento, box: dev}\n  e: {driver: bento}\nsite: h\n",
+            "sites:\n  h: {driver: host, root: /x}\n  d: {driver: bento, box: dev}\n  e: {driver: bento}\ndefault_site: h\n",
         )
         .unwrap();
         assert_eq!(c.site(None).unwrap().1.root.as_deref(), Some("/x"));
@@ -180,6 +194,28 @@ mod tests {
         assert_eq!(c.host_sessions.unwrap().claude, ["~/.claude"]);
         assert!(Config::default().host_sessions.is_none());
         assert!(serde_yaml::from_str::<Config>("host_sessions: {opencode: [x]}").is_err());
+    }
+
+    /// The file as the home-manager module writes it (`pkgs.formats.yaml`).
+    #[test]
+    fn reads_what_the_module_writes() {
+        let c: Config = serde_yaml::from_str(
+            "%YAML 1.1\n---\nartifacts: git@h:x/notes.git\ndefault_site: bento\nnode: desktop\nsites:\n  bento:\n    box: stews\n    driver: bento\n  host:\n    driver: host\n    root: ~/projects/stews\ntranscripts: git@h:x/tr.git\n",
+        )
+        .unwrap();
+        assert_eq!(c.site(None).unwrap().0, "bento");
+        assert_eq!(c.full("bento"), "desktop/bento");
+        let c: Config = serde_yaml::from_str("%YAML 1.1\n---\nartifacts: a\nsites: {}\n").unwrap();
+        assert!(c.sites().is_empty());
+        // a default_site that is no site
+        let c: Config =
+            serde_yaml::from_str("default_site: x\nsites: {b: {driver: bento}}\n").unwrap();
+        assert!(
+            c.site(None)
+                .unwrap_err()
+                .to_string()
+                .contains("no site 'x' (sites: b)")
+        );
     }
 
     #[test]

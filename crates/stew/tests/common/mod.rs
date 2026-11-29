@@ -213,7 +213,7 @@ impl World {
     pub fn new(extra: &str) -> Self {
         Self::with(|stews| {
             format!(
-                "site: t\nsites:\n  t: {{driver: host, root: {}}}\n  t2: {{driver: host, root: {}2}}\n{extra}",
+                "default_site: t\nsites:\n  t: {{driver: host, root: {}}}\n  t2: {{driver: host, root: {}2}}\n{extra}",
                 stews.display(),
                 stews.display()
             )

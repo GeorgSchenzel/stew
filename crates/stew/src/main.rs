@@ -34,7 +34,7 @@ enum Cmd {
         /// Only the branch: not placed anywhere (state backlog)
         #[arg(long, conflicts_with_all = ["site", "start"])]
         backlog: bool,
-        /// Where it is placed (default: the stew this runs in, else the config's `site`)
+        /// Where it is placed (default: the stew this runs in, else the config's `default_site`)
         #[arg(long)]
         site: Option<String>,
         /// Start an agent on the brief

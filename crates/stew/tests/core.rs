@@ -123,9 +123,10 @@ fn new_placed_and_backlog() {
 }
 
 /// No `sites:`: no site. `new` makes backlog stews only, what places one refuses saying so
-/// (before anything is made), and status and `repo ls` work.
+/// (before anything is made), and status and `repo ls` work. Several sites and no
+/// `default_site:`: a placing command names one.
 #[test]
-fn no_sites_only_backlog() {
+fn sites_and_the_default() {
     let w = World::without_sites();
     let id = w.new_stew(&["--backlog", "--title", "Later"]);
     let before = w.git(&w.notes, &["for-each-ref"]);
@@ -152,6 +153,26 @@ fn no_sites_only_backlog() {
     );
     assert!(r.stderr.is_empty(), "{}", r.stderr);
     w.ok(&["repo", "ls"]);
+
+    // two sites and no `default_site:` (`site:` is no key): what places a stew names one
+    let config = w.env.home.join(".config/stew/config.yaml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str(&format!(
+        "site: s1\nsites:\n  s1: {{driver: host, root: {d}/s1}}\n  s2: {{driver: host, root: {d}/s2}}\n",
+        d = w.env.base.display()
+    ));
+    fs::write(&config, text).unwrap();
+    for args in [&["new"][..], &["up", &id]] {
+        let r = w.stew(args);
+        assert_eq!(r.code, 1, "{args:?}: {}", r.stderr);
+        assert!(
+            r.stderr.contains("several (s1, s2)"),
+            "{args:?}: {}",
+            r.stderr
+        );
+    }
+    w.ok(&["up", &id, "--site", "s2"]);
+    assert_eq!(w.placed()[&id]["site"], "n/s2");
 }
 
 /// Every notes commit records the clones beside `notes/` as they are: branch and commit,

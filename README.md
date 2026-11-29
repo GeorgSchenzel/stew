@@ -142,13 +142,16 @@ naming it (it could be there); an id two sites list is an error naming both.
 ## Config
 `~/.config/stew/config.yaml` (with nix: `services.stew.settings`, Install): `artifacts:`
 (the notes repo), `transcripts:`, `node:` (this device's name, default its hostname),
-`site:` (the default), `agent:`, `model:`, `sites:` (by name, e.g. `bento: {driver: bento,
+`default_site:`, `agent:`, `model:`, `sites:` (by name, e.g. `bento: {driver: bento,
 box: stews}`, `host: {driver: host, root: ~/projects/stews}`). Without `sites:` there is
 none: `new` makes backlog stews only and what places one refuses, saying so; `status`,
-`repo ls` and the board work (a hub-only machine). Unknown keys are ignored at the top level and
-errors inside `sites:` and `host_sessions:`. A site's full name is `<node>/<site>`: the
-board, `status --json` and the transcripts' paths use it, to tell machines apart; the
-command line and the config name a site by its own name (`--site bento`).
+`repo ls` and the board work (a hub-only machine). `default_site:` is the site a stew is
+placed on when none is named (optional with one site: that one); with several and none,
+what places a stew without `--site` refuses, naming them. Unknown keys are ignored at the
+top level (an old `site:` among them) and errors inside `sites:` and `host_sessions:`. A
+site's full name is `<node>/<site>`: the board, `status --json` and the transcripts' paths
+use it, to tell machines apart; the command line and the config name a site by its own
+name (`--site bento`).
 
 `host_sessions: {claude: [~/.claude, ~/.claude-2]}` (off when absent) adds a host pass to
 `stew export` (hourly): every claude config dir listed has its `projects/` read (each real
@@ -172,7 +175,11 @@ services.stew.bento.enable = true;   # with bento's module imported: boxes reach
 services.stew.settings = {           # config.yaml (Config, above)
   artifacts = "git@gitlab.com:me/agent-notes.git";
   transcripts = "git@gitlab.com:me/agent-transcripts.git";
-  sites.bento = { driver = "bento"; box = "stews"; };   # the boxes bento.enable wires
+  default_site = "bento";
+  sites = {
+    bento = { driver = "bento"; box = "stews"; };   # the boxes bento.enable wires
+    host = { driver = "host"; root = "~/projects/stews"; };
+  };
 };
 ```
 
