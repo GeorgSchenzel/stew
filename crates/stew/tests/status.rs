@@ -66,7 +66,7 @@ fn the_board() {
     let r = w.ok(&["status"]);
     let board = r.stdout;
     let want_active = format!(
-        "active\n  {id}  Port forwarding  [n/t up]  [blocked: {later}]\n    Forward websockets.\n    repos: a@main\n    - 2026-11-28 ws works\n"
+        "active\n  {id}  Port forwarding  [n/t]  [blocked: {later}]\n    Forward websockets.\n    repos: a@main\n    - 2026-11-28 ws works\n"
     );
     assert!(board.starts_with(&want_active), "{board}");
     assert!(
@@ -104,6 +104,8 @@ fn the_board() {
         (&s["site"], &s["live"]),
         (&Value::from("n/t"), &Value::from("up"))
     );
+    // connected: nothing keeps it from being reached
+    assert_eq!(s["problem"], Value::Null);
     assert_eq!(s["blocked"], serde_json::json!([later]));
     assert_eq!(s["repos"][0]["branch"], "main");
     assert_eq!(find(&v, &later).unwrap()["site"], Value::Null);
@@ -111,7 +113,7 @@ fn the_board() {
 
     // one stew in full, a hidden one too
     let full = w.ok(&["status", &id]).stdout;
-    assert!(full.starts_with(&format!("{id}  Port forwarding\nstate    active\nplaced   n/t (up)\nblocked  {later}\nneeds    {later}\n")), "{full}");
+    assert!(full.starts_with(&format!("{id}  Port forwarding\nstate    active\nplaced   n/t\nblocked  {later}\nneeds    {later}\n")), "{full}");
     assert!(full.contains("\nlog\n  - "), "{full}");
     let old = json(&w, &["status", "old-done", "--json"]);
     assert_eq!(old["title"], "Old");
@@ -147,7 +149,7 @@ fn the_board() {
     w.start();
     let board = w.ok(&["status"]).stdout;
     assert!(
-        board.contains(&format!("[n/t up, done: stew down {id}]")),
+        board.contains(&format!("[n/t, done: stew down {id}]")),
         "{board}"
     );
 

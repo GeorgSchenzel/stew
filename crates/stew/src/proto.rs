@@ -148,10 +148,12 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         push: bool,
     },
+    /// Starts and connects every placed stew again; forgets machines of stews placed nowhere.
+    Reconnect,
 }
 
 /// What a box may ask, on its site's socket: `Call` without what is the host's (`down`,
-/// `set`, `export`, `where`, any `site`, any `force`). The site is the socket's, so there is
+/// `set`, `export`, `where`, `reconnect`, any `site`, any `force`). The site is the socket's, so there is
 /// no field for one; a request with anything else in it does not parse. `push` and `pull`
 /// are of the caller's own stew only (`Hub::box_dispatch`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -223,9 +225,14 @@ pub enum Reply {
         address: String,
         warnings: Vec<String>,
     },
-    /// `status`: the board (one stew: a group with it alone).
+    /// `status`: the board (one stew: a group with it alone), and the sites a stew can be
+    /// placed on by their names (the default first, when there is one).
     Status {
         groups: Vec<Group>,
+        #[serde(default)]
+        sites: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default_site: Option<String>,
         warnings: Vec<String>,
     },
     /// `repo ls`.
@@ -301,6 +308,10 @@ pub struct Stew {
     /// `up`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<String>,
+    /// Placed, but not reachable now: why (`box stopped`, `not connected`, or hc's state
+    /// and why). A placed stew is meant to run; `up` (or `reconnect`) brings it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
     /// What a command of the hub is doing to it right now (`placing`, `taking down`, …).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub busy: Option<String>,

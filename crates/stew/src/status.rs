@@ -21,7 +21,7 @@ use crate::id;
 use crate::inspect;
 use crate::notes::{last_line, parse_lock};
 use crate::proto::{Group, Reply, Repo, RepoState, Stew};
-use crate::runtime::Hc;
+use crate::runtime::{Hc, Machine};
 use crate::url::{owner_name, repo_name};
 
 /// The board's states in order; any other state comes after them, by name.
@@ -86,6 +86,19 @@ fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Why a placed stew, the site's word for it `live`, can't be reached now; none when hc has
+/// its machine connected.
+fn problem(live: Option<&str>, machine: Option<&Machine>) -> Option<String> {
+    match (live, machine) {
+        (Some("down"), _) => Some("box stopped".into()),
+        (Some(w), _) if w != "up" => Some(w.into()),
+        (_, None) => Some("not connected".into()),
+        (_, Some(m)) if m.state == "connected" => None,
+        (_, Some(m)) if m.why.is_empty() => Some(m.state.clone()),
+        (_, Some(m)) => Some(format!("{}: {}", m.state, m.why)),
+    }
 }
 
 impl Hub {
@@ -178,6 +191,19 @@ impl Hub {
             }),
         }
 
+        // placed means running: what keeps one from being reached, while it lasts (none while
+        // a command works on it: placing and taking down pass through all of these)
+        let busy = self.busy_ids().clone();
+        if stews.iter().any(|s| s.site.is_some()) {
+            match Hc.machines() {
+                Ok(machines) => {
+                    for s in stews.iter_mut().filter(|s| !busy.contains_key(&s.id)) {
+                        s.problem = problem(s.live.as_deref(), machines.get(&s.id));
+                    }
+                }
+                Err(e) => warnings.push(format!("connections unknown: {e}")),
+            }
+        }
         if stews.iter().any(|s| s.live.as_deref() == Some("up")) {
             match Hc.agents() {
                 Ok(mut by) => {
@@ -189,7 +215,6 @@ impl Hub {
             }
         }
         // up: its repos as they are now, every stew's at once (a failure is a warning)
-        let busy = self.busy_ids().clone();
         let read: Vec<(usize, std::result::Result<Vec<RepoState>, String>)> =
             std::thread::scope(|scope| {
                 let jobs: Vec<_> = stews
@@ -232,8 +257,14 @@ impl Hub {
         for s in &mut stews {
             s.busy = busy.get(&s.id).map(|doing| doing.to_string());
         }
+        // the default first: what a client offers to place on
+        let default_site = config.site(None).ok().map(|(n, _)| n);
+        let mut sites: Vec<String> = config.sites().into_keys().collect();
+        sites.sort_by_key(|n| Some(n) != default_site.as_ref());
         Ok(Reply::Status {
             groups: board(stews),
+            sites,
+            default_site,
             warnings,
         })
     }

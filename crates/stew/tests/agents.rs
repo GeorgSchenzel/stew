@@ -221,3 +221,37 @@ fn agents_in_placed_stews() {
     );
     w.ok(&["down", &id]);
 }
+
+#[test]
+fn reconnect_after_the_core_forgot() {
+    let t = setup();
+    let w = &t.w;
+    let id = w.new_stew(&[]);
+    assert_eq!(t.machines(), std::slice::from_ref(&id));
+    // what a core that lost its state has: no machine, no shell
+    t.hc_in("default", &["machine", "rm", &id, "--json"]);
+    t.hc_in(&format!("stew-{id}"), &["server", "stop", "--json"]);
+    assert!(t.machines().is_empty());
+    let v: Value = serde_json::from_str(&w.ok(&["status", "--json"]).stdout).unwrap();
+    assert_eq!(v["groups"][0]["stews"][0]["problem"], "not connected");
+    let board = w.ok(&["status"]).stdout;
+    assert!(
+        board.contains(&format!("[n/t, not connected: stew up {id}]")),
+        "{board}"
+    );
+
+    w.ok(&["reconnect"]);
+    assert_eq!(t.machines(), std::slice::from_ref(&id));
+    assert_eq!(
+        t.space(&id),
+        [("stew-shell".to_string(), "shell".to_string())]
+    );
+    let v: Value = serde_json::from_str(&w.ok(&["status", "--json"]).stdout).unwrap();
+    assert_eq!(v["groups"][0]["stews"][0]["problem"], Value::Null);
+    assert_eq!(v["sites"], serde_json::json!(["t", "t2"]));
+    assert_eq!(v["default_site"], "t");
+    // again: nothing to do, nothing doubled
+    w.ok(&["reconnect"]);
+    assert_eq!(t.space(&id).len(), 1);
+    w.ok(&["down", &id]);
+}

@@ -249,6 +249,7 @@ impl Hub {
                 tty,
             } => self.launch(config, &id, &argv, no_start, tty),
             Call::Export { push } => self.export(config, push),
+            Call::Reconnect => self.reconnect(config),
         }
     }
 
@@ -529,6 +530,7 @@ mod tests {
             down(true, false),
             down(false, true),
             Call::Export { push: true },
+            Call::Reconnect,
             exec,
             Call::Set {
                 id: id(),

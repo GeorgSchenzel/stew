@@ -1,7 +1,8 @@
 # The hub's user units, as home-manager's `systemd.user` attrsets: the daemon on its sockets
 # (`stew.socket`; `stew-box.socket` for the boxes of site `boxSite`, when there is one;
 # `stew.service`),
-# the hub's always-on hc core (`stew-hc.service`), and the hourly timer (`stew-hourly.timer`:
+# the hub's always-on hc core (`stew-hc.service`), `stew-reconnect.service` (at login), and
+# the hourly timer (`stew-hourly.timer`:
 # sessions export). ExecStart names the packages by store path. The daemon and the core are
 # started through the user's login shell (`%s -lc`), so they have the PATH a terminal has:
 # what host stews' agents may run is what the user may (they inherit the core's PATH), and
@@ -80,6 +81,28 @@ in
       ExecStart = login "${hc}/bin/herdr-core serve";
       Restart = "always";
       RestartSec = 10;
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
+
+  # at login (a reboot): every placed stew started and connected again, a stopped box with
+  # placed stews booted, the machines of stews placed nowhere forgotten (`stew reconnect`,
+  # a daemon call; it waits for the core). A placed stew is a running one; hc keeps it
+  # connected from there (it redials a machine it lost, every <=30 s).
+  services.stew-reconnect = {
+    Unit = {
+      Description = "stew: start and connect every placed stew";
+      Wants = [ "stew.socket" ];
+      After = [
+        "stew.socket"
+        "stew-hc.service"
+      ];
+    };
+    Service = {
+      Type = "oneshot";
+      ExecStart = "${lib.getExe stew} reconnect";
+      # a box's boot, then each stew's connect
+      TimeoutStartSec = "15min";
     };
     Install.WantedBy = [ "default.target" ];
   };

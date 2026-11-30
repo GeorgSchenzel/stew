@@ -49,6 +49,14 @@ pub fn via(id: &str) -> String {
 /// hc, by name from PATH (never a store path).
 pub struct Hc;
 
+/// A machine of the hub's core as hc has it: how it is reached, and its connection
+/// (`connected`, `unreachable`, …, with hc's why).
+pub struct Machine {
+    pub target: String,
+    pub state: String,
+    pub why: String,
+}
+
 /// An error hc reported: its kind (`name_taken`, `machine_unknown`, …) and message.
 struct HcError {
     kind: String,
@@ -117,18 +125,21 @@ impl Hc {
             .map_err(|e| fail!("hc {}: {}", args[0], e.message))
     }
 
-    /// The machines added to the hub's core: name → target.
-    fn machines(&self) -> Result<BTreeMap<String, String>> {
+    /// The machines added to the hub's core, by name.
+    pub fn machines(&self) -> Result<BTreeMap<String, Machine>> {
         let v = self.ok(&["machine", "ls", "--json"], SHORT)?;
+        let word = |m: &Value, k: &str| m[k].as_str().unwrap_or("").to_string();
         Ok(v["machines"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|m| {
-                Some((
-                    m["name"].as_str()?.to_string(),
-                    m["target"].as_str().unwrap_or("").to_string(),
-                ))
+                let machine = Machine {
+                    target: word(m, "target"),
+                    state: word(m, "state"),
+                    why: word(m, "why"),
+                };
+                Some((m["name"].as_str()?.to_string(), machine))
             })
             .collect())
     }
@@ -210,7 +221,7 @@ impl Hc {
     /// is kept, one reached another way is replaced. Then its space: a shell in `root`
     /// unless the space has a terminal.
     pub fn connect(&self, id: &str, via: &str, root: &str) -> Result<()> {
-        let there = self.machines()?.get(id).map(|t| t == via);
+        let there = self.machines()?.get(id).map(|m| m.target == via);
         if there != Some(true) {
             if there.is_some() {
                 self.ok(&["machine", "rm", id, "--json"], SHORT)?;

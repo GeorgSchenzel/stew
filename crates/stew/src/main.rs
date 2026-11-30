@@ -116,6 +116,9 @@ enum Cmd {
         #[arg(long)]
         push: bool,
     },
+    /// Start and connect every placed stew again (a stopped box with placed stews boots), and
+    /// forget the machines of stews placed nowhere (systemd runs it at login)
+    Reconnect,
     /// The pre-commit hook of a stew's notes/ clone (git runs it): stew.lock into the commit
     Hook,
     /// The hub's daemon (systemd starts it, on its sockets; in tests, in the foreground)
@@ -229,6 +232,7 @@ fn run(cli: Cli) -> Result<u8> {
             }
         }
         Cmd::Up { id, site } => done(call(&paths, Call::Up { id, site })?),
+        Cmd::Reconnect => done(call(&paths, Call::Reconnect)?),
         Cmd::Down {
             id,
             force,
@@ -298,7 +302,13 @@ fn run(cli: Cli) -> Result<u8> {
         },
         Cmd::Status { id, json } => {
             let one = id.is_some();
-            let Reply::Status { groups, warnings } = call(&paths, Call::Status { id })? else {
+            let Reply::Status {
+                groups,
+                sites,
+                default_site,
+                warnings,
+            } = call(&paths, Call::Status { id })?
+            else {
                 return Err(Error::Fail("unexpected reply from the daemon".into()));
             };
             warn(&warnings);
@@ -306,7 +316,11 @@ fn run(cli: Cli) -> Result<u8> {
             if json {
                 let v = match stew {
                     Some(s) => serde_json::json!(s),
-                    None => serde_json::json!({ "groups": groups }),
+                    None => serde_json::json!({
+                        "groups": groups,
+                        "sites": sites,
+                        "default_site": default_site,
+                    }),
                 };
                 println!("{}", serde_json::to_string_pretty(&v).expect("serializes"));
             } else if let Some(s) = stew {

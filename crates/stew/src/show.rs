@@ -44,19 +44,22 @@ fn now(c: &RepoState) -> String {
     format!("now: {}", words.join(", "))
 }
 
-/// Its markers: what is being done to it, where it is placed, blocked by what, its agents.
+/// Its markers: what is being done to it, where it is placed (and why it can't be reached,
+/// while it can't), blocked by what, its agents.
 fn markers(s: &Stew) -> String {
     let mut m = String::new();
     if let Some(doing) = &s.busy {
         m.push_str(&format!("  [{doing}…]"));
     }
     if let Some(site) = &s.site {
-        let live = s.live.as_deref().unwrap_or("?");
-        if s.state == "done" {
-            m.push_str(&format!("  [{site} {live}, done: stew down {}]", s.id));
-        } else {
-            m.push_str(&format!("  [{site} {live}]"));
+        let mut words = vec![site.clone()];
+        if let Some(p) = &s.problem {
+            words.push(format!("{p}: stew up {}", s.id));
         }
+        if s.state == "done" {
+            words.push(format!("done: stew down {}", s.id));
+        }
+        m.push_str(&format!("  [{}]", words.join(", ")));
     }
     if !s.blocked.is_empty() {
         m.push_str(&format!("  [blocked: {}]", s.blocked.join(", ")));
@@ -104,8 +107,8 @@ pub fn full(s: &Stew) -> String {
     );
     let mut field = |name: &str, value: &str| out.push_str(&format!("{name:<8} {value}\n"));
     field("state", &s.state);
-    match (&s.site, &s.live) {
-        (Some(site), Some(live)) => field("placed", &format!("{site} ({live})")),
+    match (&s.site, &s.problem) {
+        (Some(site), Some(p)) => field("placed", &format!("{site} ({p}: stew up {})", s.id)),
         (Some(site), None) => field("placed", site),
         (None, _) => field("placed", "no"),
     }
@@ -214,6 +217,7 @@ mod tests {
             title: Some("Old".into()),
             site: Some("desktop/bento".into()),
             live: Some("down".into()),
+            problem: Some("box stopped".into()),
             busy: Some("taking down".into()),
             ..Stew::default()
         };
@@ -225,7 +229,7 @@ mod tests {
         let groups = crate::status::board(vec![c.clone(), b, a.clone(), odd]);
         assert_eq!(
             board(&groups),
-            "active\n  brisk-otter  Port forwarding  [desktop/bento up]  [blocked: calm-fox]  [claude-1 working]\n    Forward websockets.\n    repos: app@feat, lib@abcdef01\n    - 2026-11-28 ws works\nbacklog\n  calm-fox\ndone\n  old-yak  Old  [taking down…]  [desktop/bento down, done: stew down old-yak]\nparked\n  odd-elk\n"
+            "active\n  brisk-otter  Port forwarding  [desktop/bento]  [blocked: calm-fox]  [claude-1 working]\n    Forward websockets.\n    repos: app@feat, lib@abcdef01\n    - 2026-11-28 ws works\nbacklog\n  calm-fox\ndone\n  old-yak  Old  [taking down…]  [desktop/bento, box stopped: stew up old-yak, done: stew down old-yak]\nparked\n  odd-elk\n"
         );
         let full = full(&Stew {
             log: Some("- a\n- b\n".into()),
@@ -249,7 +253,7 @@ mod tests {
             full.contains("repo     app  https://h/x/app  feat  c0ffee00c0ffee  now: feat, changed, 2 not pushed\nrepo     lib  -  (detached)  abcdef0123\nrepo     notes  now: stew/brisk-otter, clean\n"),
             "{full}"
         );
-        assert!(full.starts_with("brisk-otter  Port forwarding\nstate    active\nplaced   desktop/bento (up)\nblocked  calm-fox\nneeds    calm-fox\nsummary  Forward\n         websockets.\n"), "{full}");
+        assert!(full.starts_with("brisk-otter  Port forwarding\nstate    active\nplaced   desktop/bento\nblocked  calm-fox\nneeds    calm-fox\nsummary  Forward\n         websockets.\n"), "{full}");
         assert!(
             full.contains("repo     lib  -  (detached)  abcdef0123\n"),
             "{full}"

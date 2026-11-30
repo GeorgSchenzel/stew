@@ -52,8 +52,11 @@ const locked = (e) => e.branch ? `${e.name}@${e.branch}` : e.commit ? `${e.name}
 export default class Stews extends View {
   init(_props, cx) {
     this.groups = [];
+    this.sites = []; // where a stew can be placed, the default first
+    this.defaultSite = null;
     this.problem = null;
-    this.menu = null; // the stew whose menu is open: { id, step } (step: "close", "delete", "add")
+    this.menu = null; // the stew whose menu is open: { id, step } (step: "close", "delete", "add", "site")
+    this.newMenu = false; // the +'s menu: which site
     this.making = false; // a `stew new` from the +
     this.repo = InputState.new({ placeholder: "A URL, or a repo's name" });
     this.repo.on("submit", (_e, cx) => this.addRepo(cx));
@@ -69,7 +72,10 @@ export default class Stews extends View {
       try {
         const r = await exec("stew", ["status", "--json"], { timeout: 20000 });
         if (r.code === 0) {
-          this.groups = JSON.parse(r.stdout).groups ?? [];
+          const board = JSON.parse(r.stdout);
+          this.groups = board.groups ?? [];
+          this.sites = board.sites ?? [];
+          this.defaultSite = board.default_site ?? null;
           this.problem = null;
         } else {
           // the daemon not running, a version it refuses: its last line
@@ -121,11 +127,18 @@ export default class Stews extends View {
     });
   }
 
-  // The +: a new stew, no title, no repos, on the default site (stew says when there is none).
-  make(cx) {
+  // The +: a new stew, no title, no repos, on `site` (none: the default; stew says when
+  // there is none).
+  make(cx, site) {
+    this.newMenu = false;
     if (this.making) return;
     this.making = true;
-    this.act(cx, ["new"], () => { this.making = false; });
+    this.act(cx, site ? ["new", "--site", site] : ["new"], () => { this.making = false; });
+  }
+
+  // A site's name in a menu, the default marked.
+  siteName(name) {
+    return name === this.defaultSite ? `${name} (default)` : name;
   }
 
   addRepo(cx) {
@@ -150,9 +163,13 @@ export default class Stews extends View {
     const states = s.state === "backlog" ? ["active"] : s.state === "active" ? ["backlog"] : ["backlog", "active"];
     const set = states.map((st) => [st === "backlog" ? "Move to backlog" : "Make active", (cx) => this.act(cx, ["set", s.id, `state=${st}`])]);
     if (!s.site) {
-      return [["Open", (cx) => this.act(cx, ["up", s.id])], ...set, ["Delete…", (cx) => this.step(cx, s, "delete")]];
+      const on = this.sites.length > 1 ? [["Open on…", (cx) => this.step(cx, s, "site")]] : [];
+      return [["Open", (cx) => this.act(cx, ["up", s.id])], ...on, ...set, ["Delete…", (cx) => this.step(cx, s, "delete")]];
     }
+    // placed is meant to be running: what brings it back when it can't be reached
+    const back = s.problem ? [["Reconnect", (cx) => this.act(cx, ["up", s.id])]] : [];
     return [
+      ...back,
       ["Close…", (cx) => this.step(cx, s, "close")],
       ["Take down", (cx) => this.act(cx, ["down", s.id])],
       ["Push all", (cx) => this.sync(cx, s, "push")],
@@ -193,10 +210,44 @@ export default class Stews extends View {
           .child(this.button(t, "menu-no", "Cancel", false, cancel))
           .child(this.button(t, "menu-yes", "Add", true, (cx) => this.addRepo(cx))));
     }
-    return box.w(200).children(this.items(s).map(([label, run], i) => h_flex().id(`menu-${s.id}-${i}`).h(29).px(8).rounded(6).items_center()
+    if (step === "site") {
+      const sites = this.sites.map((n) => [this.siteName(n), (cx) => this.act(cx, ["up", s.id, "--site", n])]);
+      return this.list(t, box.child(this.menuTitle(t, "Open on")), `menu-${s.id}-site`, sites);
+    }
+    return this.list(t, box, `menu-${s.id}`, this.items(s));
+  }
+
+  // A small heading over a menu's items.
+  menuTitle(t, text) {
+    return div().px(8).pt(3).pb(2).text_size(11).text_color(t.dim).child(text);
+  }
+
+  // A menu's items in `box`: [label, what it does].
+  list(t, box, id, items) {
+    return box.w(200).children(items.map(([label, run], i) => h_flex().id(`${id}-${i}`).h(29).px(8).rounded(6).items_center()
       .cursor_pointer().hover((el) => el.bg(t.hover))
       .on_click((_e, cx) => run(cx))
       .child(label)));
+  }
+
+  // The +: a click makes a stew on the default site; a right-click asks which site.
+  newButton(t) {
+    const button = div().id("new-stew").flex_none().p(3).rounded(5).text_color(t.muted)
+      .hover((el) => el.bg(t.raised).text_color(t.foreground))
+      .tooltip(this.sites.length > 1 ? "A new stew, on the default site (stew new); right-click: on which site" : "A new stew (stew new)")
+      .on_click((_e, cx) => this.make(cx))
+      .child(this.making
+        ? svg("mods/workspace-chrome/spinner.svg").size(13).text_color(t.muted).spin(900)
+        : svg("mods/workspace-chrome/plus.svg").size(13));
+    if (this.sites.length < 2) return button;
+    const box = v_flex().id("new-menu-body").p(5).rounded(8).bg(t.popover).border_1().border_color(t.border).text_size(12.8).text_color(t.foreground)
+      .child(this.menuTitle(t, "New on"));
+    const sites = this.sites.map((n) => [this.siteName(n), (cx) => this.make(cx, n)]);
+    return Popover.new("new-menu").mouse_button("right").anchor("top_right")
+      .open(this.newMenu)
+      .on_open_change((now, cx) => { this.newMenu = now; cx.notify(); })
+      .trigger(button)
+      .content(this.newMenu ? this.list(t, box, "new-menu", sites) : div());
   }
 
   // `trigger` with the stew's menu on a right-click.
@@ -275,10 +326,11 @@ export default class Stews extends View {
   // Two lines: the title with its id on the right; under it where it is placed, a blocked
   // marker, the last log line or the summary, and (not placed) its play button.
   stewHead(t, s, mine) {
-    const up = s.live === "up";
+    // placed means running: the dot while it can be reached, else why not
+    const up = Boolean(s.site) && !s.problem;
     const busy = s.busy;
     const st = top(mine.map((a) => a.status));
-    const where = s.site && (s.live && !up ? `${s.site} (${s.live})` : s.site);
+    const where = s.site && (s.problem ? `${s.site}: ${s.problem}` : s.site);
     const line = (s.last ?? "").replace(/^- /, "") || s.summary;
     const words = [busy && `${busy}…`, where, s.state === "done" && s.site && "done, still placed", line];
     const first = h_flex().gap(8).items_center()
@@ -333,6 +385,10 @@ export default class Stews extends View {
       .child(this.withMenu(t, s, div().id(`head-${s.id}`).px(10).py(8)
         .when(Boolean(space), (el) => el.cursor_pointer().hover((el) => el.bg(t.hover))
           .on_click(() => run("space.select", { id: space.id })))
+        // no space: hc lost it (a reboot, a box that stopped); a click brings it back
+        .when(!space && !s.busy, (el) => el.cursor_pointer().hover((el) => el.bg(t.hover))
+          .tooltip(`Not connected${s.problem ? ` (${s.problem})` : ""}: click to reconnect (stew up)`)
+          .on_click((_e, cx) => this.act(cx, ["up", s.id])))
         .child(this.stewHead(t, s, mine))))
       .when(repos.length > 0, (el) => el.child(v_flex().py(3).border_t(1).border_color(t.border)
         .children(repos.map((c) => this.repoRow(t, s, c)))))
@@ -382,13 +438,7 @@ export default class Stews extends View {
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       .child(h_flex().pl(16).pr(14).h(36).pt(10).flex_none().items_center()
         .child(div().flex_1().text_size(11.5).font_medium().text_color(t.dim).child("Stews"))
-        .child(div().id("new-stew").flex_none().p(3).rounded(5).text_color(t.muted)
-          .hover((el) => el.bg(t.raised).text_color(t.foreground))
-          .tooltip("A new stew, placed on the default site (stew new)")
-          .on_click((_e, cx) => this.make(cx))
-          .child(this.making
-            ? svg("mods/workspace-chrome/spinner.svg").size(13).text_color(t.muted).spin(900)
-            : svg("mods/workspace-chrome/plus.svg").size(13))))
+        .child(this.newButton(t)))
       .when(Boolean(this.problem), (el) => el.child(div().id("problem").px(16).text_size(12).text_color(t.blocked).truncate()
         .tooltip(this.problem).child(this.problem)))
       .when(!this.problem && !this.groups.length, (el) => el.child(div().px(16).text_size(12).text_color(t.dim)

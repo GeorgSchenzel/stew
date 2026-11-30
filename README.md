@@ -61,6 +61,7 @@ site's boxes, which takes only a short list, see The hub) and knows its stew fro
 |---|---|
 | `new [repos…] [--title t] [--brief f] [--backlog] [--site s] [--start [--agent a] [--model m]]` | an id and its branch; placed unless `--backlog` (on `--site`, else the caller's own site, else the default; refused while a site can't be asked); `--start` an agent on the brief; prints the id |
 | `up <id> [--site s]` | placed already (a site has its place): started and reconnected; `--site` naming another site refuses. Else placed from its lock (a branch's head wins over the locked commit; a branch gone from its remote is cloned at the default, with a warning; a detached HEAD at its commit; a locked remote that can't be reached refuses, naming `stew repo drop`), refused while a site can't be asked or its state is `deleted` |
+| `reconnect` | every placed stew started (a stopped box with placed stews boots) and connected again, the machines of stews placed nowhere forgotten; `stew-reconnect.service` runs it at login. A placed stew is meant to be running: after a reboot, a box that stopped, a core that lost its state. Host only |
 | `down <id> [--force] [--done]` | the pushed check, its machine forgotten by the hub's core, its agents and everything else in it stopped (bento: `cell stop`; on a host its hc core, and the processes still there are named), the site's sessions exported (refused only over its own), the check again, the last lock written on its branch by the hub (`--done`: and `state: done`, in that commit; a refused `down` changes nothing), then off its site; HOME is left alone. `up` keeps the state it finds |
 | `set <id> state=<s>` | `backlog`, `active`, `done` or `deleted` (refused while placed); any other key is refused. Not placed: a commit on its branch through the hub's mirror; placed: a commit in its `notes/`, pushed from there when that push carries it alone (`notes/` ahead of its remote already: committed, not pushed, a warning; `src/scripts/set.sh`; refused on uncommitted changes to its `stew.yaml` or a push that does not go, which leaves `notes/` as it was; no hook, no other file). Host only |
 | `push <id>` | a stew that is up: in each clone, then `notes/`, the branch it is on pushed to its upstream (one without: to origin, else its only remote, under its own name, its upstream set); never forced, a detached HEAD skipped, uncommitted files left and named (`down` still refuses them); a line per repo (`pushed`, `nothing to push`, `rejected: …`, `skipped: …`), refused (2) when one was rejected or failed (`src/scripts/sync.sh`) |
@@ -68,7 +69,7 @@ site's boxes, which takes only a short list, see The hub) and knows its stew fro
 | `repo add [<id>] <repo>` | clone a repo into a placed stew (in a stew: its own) |
 | `repo drop [<id>] <repo> [--force]` | take a repo (its clone's name in the lock) out of a stew: placed, after that clone's pushed check, the clone removed (the next notes commit or `down` records the lock); not placed, a new lock on its branch through the hub's mirror |
 | `agent <id> [--agent a] [--model m] "<task>"` | an agent in a placed stew, a tab of its herdr space |
-| `status [<id>] [--json]` | the board (by state; placement as the site's full name `<node>/<site>`, blocked, summary, repos, last log line), or one stew in full (its log; while it is up, the TCP ports something listens on in it, each with its URL, and its repos as they are now). `--json` is the board as the hub computes it for every view: `groups` (`active`, `backlog`, `done`, then any other state by name), each with its `stews` by their last commit, a stew with `busy` while a command works on it and, while it is up, `clones`: each clone, then `notes/` as `notes`, `{name, branch, detached, dirty, ahead, upstream, remote}` (local only, no fetch: `branch` the short commit when detached, `dirty` changed or untracked files, `ahead` the commits not on its upstream's tracking ref, without one not on any remote ref; `src/scripts/repos.sh`, one exec per stew, at most every 30 s and again after a command on it; one that fails is a warning). A stew that is not up has its lock's `repos` only |
+| `status [<id>] [--json]` | the board (by state; placement as the site's full name `<node>/<site>`, blocked, summary, repos, last log line), or one stew in full (its log; while it is up, the TCP ports something listens on in it, each with its URL, and its repos as they are now). `--json` is the board as the hub computes it for every view: `groups` (`active`, `backlog`, `done`, then any other state by name), each with its `stews` by their last commit, a stew with `busy` while a command works on it, a placed one with `problem` while it can't be reached (`box stopped`, `not connected`, or hc's state and why; the board says `[<site>, <problem>: stew up <id>]`), and, while it is up, `clones`: each clone, then `notes/` as `notes`, `{name, branch, detached, dirty, ahead, upstream, remote}` (local only, no fetch: `branch` the short commit when detached, `dirty` changed or untracked files, `ahead` the commits not on its upstream's tracking ref, without one not on any remote ref; `src/scripts/repos.sh`, one exec per stew, at most every 30 s and again after a command on it; one that fails is a warning). A stew that is not up has its lock's `repos` only. Beside `groups`: `sites`, the names of the sites (the default first) and `default_site` |
 | `repo ls` | the repos stews have used, from their locks |
 | `exec <id> [--no-start] [-t] -- cmd…`, `enter <id>` | run in a placed stew; a shell in it (an agent's terminal: `hc attach <id>/<name>`) |
 | `export [--push]` | every site's sessions to the transcripts repo (hourly) |
@@ -156,12 +157,15 @@ naming it (it could be there); an id two sites list is an error naming both.
   (its space is the machine named by its id); a click focuses the pane or the space. A stew
   that is not placed is a row, its lock's repos in a tooltip. Its actions: the play button
   on a stew that is not placed (`stew up`); a right-click menu (a Popover of the panel's
-  own), not placed: Open, Move to backlog / Make active, Delete… (confirmed; `stew set <id>
-  state=deleted`), placed: Close… (confirmed; `stew down <id> --done`), Take down (`stew
+  own), not placed: Open (the default site), Open on… (with several sites: which one; `stew up
+  <id> --site s`), Move to backlog / Make active, Delete… (confirmed; `stew set <id>
+  state=deleted`), placed: Reconnect (while it can't be reached; `stew up`), Close… (confirmed; `stew down <id> --done`), Take down (`stew
   down`), Push all, Pull all (`stew push`/`pull <id>`: silent when every repo went, else a
   toast with its lines), Add repo… (a URL or name; `stew repo add`), Move to backlog /
   Make active (`stew set <id> state=…`); and the + in its header, `stew new` (no title, no repos: placed on
-  the default site). A refusal is a toast with stew's words. `gpui-kit.d.ts` (the mod API's types, for
+  the default site; a right-click, with several sites: on which one). A placed stew has the
+  green dot while it can be reached, else the site says why; a card with no space (hc lost
+  it) reconnects on a click. A refusal is a toast with stew's words. `gpui-kit.d.ts` (the mod API's types, for
   the editor with `jsconfig.json`) is written by herdr-app and gitignored.
 
 ## Config
@@ -223,6 +227,11 @@ What must outlive a reboot (with impermanence: persist it):
 - What `host_sessions:` reads (`~/.claude/projects`, …), until the hourly export has it.
 - Box sites keep everything in bento's home; see bento's README.
 
+- `~/.local/state/herdr-core`: the hc cores' state, the hub's machines and each host stew's
+  terminals. With it a reboot brings the stews back by itself (hc redials its machines, a
+  kept shell is started again); without it `stew-reconnect.service` connects them again at
+  login, each with a new shell. The agents that ran are gone either way.
+
 Not needed: `~/.local/state/stew` (the sockets; systemd makes them).
 
 ## Nix
@@ -231,7 +240,8 @@ Not needed: `~/.local/state/stew` (the sockets; systemd makes them).
 (`nix/units.nix`): `stew.socket` (`%S/stew/stew.sock`, named `host`), with `bento.enable`
 `stew-box.socket` (`%S/stew/box.sock`, named after the bento site) and `stew.service`
 (its sockets), `stew-hc.service`
-(the hub's hc core), `stew-hourly.timer` (`stew export`). ExecStart names store paths;
+(the hub's hc core), `stew-reconnect.service` (`stew reconnect`, at login),
+`stew-hourly.timer` (`stew export`). ExecStart names store paths;
 the daemon and the core are started through the user's login shell (`%s -lc 'exec …'`),
 so their PATH is the one a terminal has. An agent in a host stew inherits the core's, so
 it may run what the user may; the daemon finds git, ssh, hc, `stew`, bento and opencode

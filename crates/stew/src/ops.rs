@@ -4,7 +4,7 @@
 //! a placed stew only through its site's driver; all git in clones and `notes/` runs where
 //! the stew lives, through `exec` (`inspect`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use crate::agent;
@@ -20,6 +20,9 @@ use crate::refs::ls_remotes;
 use crate::runtime::{self, Hc};
 use crate::transcripts::{self, Exported, Transcripts};
 use crate::url::{looks_like_url, normalize, owner_name, repo_name};
+
+/// How long `reconnect` waits for the hub's core to answer (it starts beside the daemon).
+const CORE_WAIT: Duration = Duration::from_secs(60);
 
 /// How long `repo add`'s clone may take.
 const ADD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -306,6 +309,67 @@ impl Hub {
             &clones,
             &mut warnings,
         )?;
+        Ok(Reply::Done { warnings })
+    }
+
+    /// Every placed stew started (a stopped box with placed stews boots) and connected
+    /// again, and the machines of stews placed nowhere forgotten: a placed stew is a running
+    /// one, after a reboot too (`stew-reconnect.service`, at login). A stew that is busy is
+    /// left to its command; each failure is a warning.
+    pub fn reconnect(&self, config: &Config) -> Result<Reply> {
+        let mut warnings = Vec::new();
+        let end = std::time::Instant::now() + CORE_WAIT;
+        let machines = loop {
+            match Hc.machines() {
+                Ok(m) => break m,
+                Err(e) if std::time::Instant::now() >= end => return Err(e),
+                Err(_) => std::thread::sleep(Duration::from_secs(1)),
+            }
+        };
+        // what a site has that is a stew (a dir on a host may be anything)
+        let stews: BTreeSet<String> = self
+            .branches(config, FETCH_TTL, &mut warnings)?
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
+        let sites = self.sites(config);
+        let mut placed = BTreeSet::new();
+        for (name, listed) in &sites.0 {
+            let listed = match listed {
+                Ok(l) => l,
+                Err(e) => {
+                    warnings.push(format!("site {name}: {e}"));
+                    continue;
+                }
+            };
+            let (_, driver) = self.driver(config, Some(name))?;
+            for id in listed.keys().filter(|id| stews.contains(*id)) {
+                placed.insert(id.clone());
+                let Ok(_busy) = self.busy(id, "reconnecting") else {
+                    continue;
+                };
+                progress(&format!("{id}: starting it on {name}"));
+                match driver.start(id) {
+                    Ok(w) => warnings.extend(w),
+                    Err(e) => {
+                        warnings.push(format!("{id}: {e}"));
+                        continue;
+                    }
+                }
+                connect(driver.as_ref(), id, &mut warnings);
+            }
+        }
+        // a stew's machine (reached by its via) with no place left, only when every site said
+        if sites.all_answered("forgetting machines").is_ok() {
+            for (name, m) in machines {
+                if m.target == runtime::via(&name) && !placed.contains(&name) {
+                    progress(&format!("{name}: placed nowhere, forgetting its machine"));
+                    if let Err(e) = Hc.disconnect(&name) {
+                        warnings.push(format!("{name}: {e}"));
+                    }
+                }
+            }
+        }
         Ok(Reply::Done { warnings })
     }
 

@@ -1,5 +1,6 @@
 # services.stew on home-manager: stew (the daemon and the CLI), hc, the hub's units
-# (./units.nix): the daemon on its sockets, the always-on hc core, and the hourly timer
+# (./units.nix): the daemon on its sockets, the always-on hc core, the reconnect at login
+# and the hourly timer
 # (sessions export to the transcripts repo), and `settings` as stew's config.yaml. The
 # packages default to this flake's; the daemon and the core run with the PATH of the user's
 # login shell, so what host stews' agents may run is what the user may.
