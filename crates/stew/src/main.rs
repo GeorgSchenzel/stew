@@ -168,6 +168,20 @@ fn run(cli: Cli) -> Result<u8> {
     match cli.cmd {
         Cmd::Hook => {
             use std::os::unix::process::CommandExt;
+            // a stew.yaml that does not read takes the stew off the board: not committed
+            let staged = Command::new("git")
+                .args(["show", ":stew.yaml"])
+                .stderr(Stdio::null())
+                .output()?;
+            if staged.status.success() {
+                let text = String::from_utf8_lossy(&staged.stdout);
+                if let Err(e) = stew::notes::parse_meta(&text) {
+                    eprintln!(
+                        "stew: not committed: {e} (a value with `: ` or `#` in it needs quotes)"
+                    );
+                    return Ok(1);
+                }
+            }
             let e = Command::new("sh")
                 .args(["-c", stew::inspect::LOCK, "stew"])
                 .exec();

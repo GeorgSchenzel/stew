@@ -331,7 +331,8 @@ export default class Stews extends View {
     const busy = s.busy;
     const st = top(mine.map((a) => a.status));
     const where = s.site && (s.problem ? `${s.site}: ${s.problem}` : s.site);
-    const line = (s.last ?? "").replace(/^- /, "") || s.summary;
+    // a stew.yaml that does not read: why, in place of its log
+    const line = s.error || (s.last ?? "").replace(/^- /, "") || s.summary;
     const words = [busy && `${busy}…`, where, s.state === "done" && s.site && "done, still placed", line];
     const first = h_flex().gap(8).items_center()
       .when(up, (el) => el.child(div().size(7).flex_none().rounded(4).bg(t.ansi2)))
@@ -343,6 +344,9 @@ export default class Stews extends View {
     const second = h_flex().h(18).gap(6).items_center()
       .when(up, (el) => el.pl(15))
       .when(Boolean(busy), (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.muted).spin(900)))
+      .when(Boolean(s.error), (el) => el.child(div().id(`broken-${s.id}`).flex_none().px(5).h(16).rounded(4).bg(t.blocked + "26")
+        .text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center()
+        .tooltip(`stew.yaml does not read: ${s.error}`).child("broken")))
       .when(s.blocked?.length > 0, (el) => el.child(div().id(`blocked-${s.id}`).flex_none().px(5).h(16).rounded(4).bg(t.blocked + "26")
         .text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center()
         .tooltip(`needs ${s.blocked.join(", ")}`).child("blocked")))

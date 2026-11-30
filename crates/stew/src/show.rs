@@ -51,6 +51,9 @@ fn markers(s: &Stew) -> String {
     if let Some(doing) = &s.busy {
         m.push_str(&format!("  [{doing}…]"));
     }
+    if let Some(e) = &s.error {
+        m.push_str(&format!("  [{}]", one_line(e)));
+    }
     if let Some(site) = &s.site {
         let mut words = vec![site.clone()];
         if let Some(p) = &s.problem {
@@ -107,6 +110,9 @@ pub fn full(s: &Stew) -> String {
     );
     let mut field = |name: &str, value: &str| out.push_str(&format!("{name:<8} {value}\n"));
     field("state", &s.state);
+    if let Some(e) = &s.error {
+        field("error", &one_line(e));
+    }
     match (&s.site, &s.problem) {
         (Some(site), Some(p)) => field("placed", &format!("{site} ({p}: stew up {})", s.id)),
         (Some(site), None) => field("placed", site),

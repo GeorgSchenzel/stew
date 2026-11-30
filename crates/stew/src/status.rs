@@ -24,8 +24,12 @@ use crate::proto::{Group, Reply, Repo, RepoState, Stew};
 use crate::runtime::{Hc, Machine};
 use crate::url::{owner_name, repo_name};
 
-/// The board's states in order; any other state comes after them, by name.
-const STATES: [&str; 3] = ["active", "backlog", "done"];
+/// The board's states in order; any other state comes after them, by name. `broken`: a
+/// stew whose `stew.yaml` does not read (its state unknown), first, to be fixed.
+const STATES: [&str; 4] = [BROKEN, "active", "backlog", "done"];
+
+/// The state of a stew whose `stew.yaml` does not read.
+pub const BROKEN: &str = "broken";
 
 /// How long a done stew stays listed after its last commit.
 pub const DONE_LISTED: i64 = 14 * 24 * 60 * 60;
@@ -123,13 +127,18 @@ impl Hub {
         }
         let mut stews = Vec::new();
         for b in branches {
-            let meta = match b.meta() {
-                Ok(m) => m,
+            // one that does not read is listed, broken, with why: hidden, it would look gone
+            let (meta, error) = match b.meta() {
+                Ok(m) => (m, None),
                 Err(e) => {
                     if warn.of(&b.id) {
                         warnings.push(format!("stew/{}: {e}", b.id));
                     }
-                    continue;
+                    let meta = crate::notes::Meta {
+                        state: BROKEN.into(),
+                        ..Default::default()
+                    };
+                    (meta, Some(e.to_string()))
                 }
             };
             // a deleted stew is not listed and says nothing, unless it is asked for
@@ -158,6 +167,7 @@ impl Hub {
                 summary: meta.summary,
                 needs: meta.needs,
                 from: meta.from,
+                error,
                 repos,
                 updated: b.updated,
                 ..Stew::default()

@@ -68,7 +68,14 @@ fn the_board() {
     let want_active = format!(
         "active\n  {id}  Port forwarding  [n/t]  [blocked: {later}]\n    Forward websockets.\n    repos: a@main\n    - 2026-11-28 ws works\n"
     );
-    assert!(board.starts_with(&want_active), "{board}");
+    assert!(board.contains(&want_active), "{board}");
+    // a stew.yaml that does not read: listed first, broken, with why
+    assert!(board.starts_with("broken\n"), "{board}");
+    assert!(board.contains("  broken-yak    [stew.yaml: "), "{board}");
+    assert!(
+        board.contains("  stateless-yak    [stew.yaml has no `state:`]\n"),
+        "{board}"
+    );
     assert!(
         board.contains(&format!("backlog\n  {later}  Later\n")),
         "{board}"
@@ -77,17 +84,7 @@ fn the_board() {
         board.contains("done\n  fresh-done  Fresh\n    - closed\n"),
         "{board}"
     );
-    assert!(
-        !board.contains("old-done") && !board.contains("-yak"),
-        "{board}"
-    );
-    assert!(
-        r.stderr.contains("stew/broken-yak: stew.yaml")
-            && r.stderr
-                .contains("stew/stateless-yak: stew.yaml has no `state:`"),
-        "{}",
-        r.stderr
-    );
+    assert!(!board.contains("old-done"), "{board}");
 
     // the same board for every view: the states in order, each with its stews
     let v = json(&w, &["status", "--json"]);
@@ -97,7 +94,13 @@ fn the_board() {
         .iter()
         .map(|g| g["state"].as_str().unwrap())
         .collect();
-    assert_eq!(states, ["active", "backlog", "done"]);
+    assert_eq!(states, ["broken", "active", "backlog", "done"]);
+    let broken = find(&v, "broken-yak").unwrap();
+    assert_eq!(broken["state"], "broken");
+    assert!(
+        broken["error"].as_str().unwrap().starts_with("stew.yaml: "),
+        "{broken}"
+    );
     let s = find(&v, &id).unwrap();
     assert_eq!(s["state"], "active");
     assert_eq!(
@@ -109,7 +112,7 @@ fn the_board() {
     assert_eq!(s["blocked"], serde_json::json!([later]));
     assert_eq!(s["repos"][0]["branch"], "main");
     assert_eq!(find(&v, &later).unwrap()["site"], Value::Null);
-    assert!(find(&v, "old-done").is_none() && find(&v, "broken-yak").is_none());
+    assert!(find(&v, "old-done").is_none());
 
     // one stew in full, a hidden one too
     let full = w.ok(&["status", &id]).stdout;

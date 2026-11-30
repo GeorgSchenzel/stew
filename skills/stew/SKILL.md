@@ -10,7 +10,9 @@ of a box shared with other stews, with its own network and docker. Its id is the
 that dir and of its notes branch, `stew/<id>`.
 
 Notes (`notes/`, a git clone of `stew/<id>`: commit and push it like code, with plain git):
-- `notes/stew.yaml` is yours (and Georg's); keep it true:
+- `notes/stew.yaml` is yours (and Georg's); keep it true, and valid YAML: put `title:` and
+  `summary:` in double quotes (a `: ` or ` #` in a bare value breaks the file; the notes
+  hook refuses such a commit, and a stew whose `stew.yaml` does not read is listed broken):
   - `title:` a few words; `summary:` one or two sentences on what this stew is for, changed
     only when its scope changes.
   - `state:` `backlog`, `active` or `done`. Set `state: done` when the work is finished,

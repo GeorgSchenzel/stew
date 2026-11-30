@@ -249,6 +249,23 @@ fn the_lock_hook() {
         lock()
     );
     assert!(!lock().contains("rewritten.invalid"), "{}", lock());
+
+    // a stew.yaml that does not read is not committed (it would take the stew off the board)
+    let out = w.sh(
+        &notes,
+        "echo 'summary: Two parts: one' >> stew.yaml && git add stew.yaml && if git commit -qm bad 2>err; then echo committed; else echo refused; fi; cat err",
+    );
+    assert!(out.starts_with("refused\n"), "{out}");
+    assert!(out.contains("not committed: stew.yaml:"), "{out}");
+    assert!(out.contains("needs quotes"), "{out}");
+    w.sh(
+        &notes,
+        "sed -i \"s/^summary: .*/summary: 'Two parts: one'/\" stew.yaml && git commit -qam quoted",
+    );
+    assert!(
+        w.git(&notes, &["show", "HEAD:stew.yaml"])
+            .contains("summary: 'Two parts: one'")
+    );
 }
 
 #[test]

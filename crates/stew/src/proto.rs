@@ -300,6 +300,9 @@ pub struct Stew {
     pub blocked: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// Its `stew.yaml` does not read: why (its state is then `broken`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     /// The site it is placed on: the one that lists a place of its id, by its full name
     /// (`<node>/<site>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
