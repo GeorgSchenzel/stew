@@ -167,7 +167,7 @@ in
           source = yaml.generate "stew-config.yaml" cfg.settings;
         };
 
-        systemd.user = lib.mkIf supported (
+        systemd.user = lib.mkIf (supported && pkgs.stdenv.hostPlatform.isLinux) (
           import ./units.nix {
             inherit lib;
             stew = cfg.package;

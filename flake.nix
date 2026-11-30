@@ -6,10 +6,11 @@
   outputs =
     { self, nixpkgs }:
     let
-      # hc ships linux builds only
+      # hc's release builds (nix/herdr-core.nix)
       systems = [
         "x86_64-linux"
         "aarch64-linux"
+        "aarch64-darwin"
       ];
       forAll = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
@@ -22,7 +23,8 @@
         herdr-core = pkgs.callPackage ./nix/herdr-core.nix { };
       });
 
-      # `services.stew` (nix/home-manager.nix): the hub on linux (hc's release builds)
+      # `services.stew` (nix/home-manager.nix): the hub (systemd units on linux; on darwin
+      # the packages, launchd agents to come)
       homeManagerModules.stew = import ./nix/home-manager.nix self systems;
       homeManagerModules.default = self.homeManagerModules.stew;
 

@@ -191,8 +191,8 @@ pub fn core_socket() -> PathBuf {
     if let Some(run) = var("XDG_RUNTIME_DIR") {
         return run.join("herdr-core").join(name);
     }
-    use std::os::unix::fs::MetadataExt;
-    let uid = std::fs::metadata("/proc/self").map_or(0, |m| m.uid());
+    // SAFETY: getuid has no failure mode
+    let uid = unsafe { libc::getuid() };
     let run = PathBuf::from(format!("/run/user/{uid}"));
     if run.is_dir() {
         return run.join("herdr-core").join(name);

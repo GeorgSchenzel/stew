@@ -222,7 +222,15 @@ mod tests {
     fn node_and_full_names() {
         let c: Config = serde_yaml::from_str("node: laptop\n").unwrap();
         assert_eq!(c.full("bento"), "laptop/bento");
+        #[cfg(target_os = "linux")]
         let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+        #[cfg(not(target_os = "linux"))]
+        let host = {
+            let out = std::process::Command::new("/bin/hostname")
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
         assert_eq!(Config::default().node(), host.trim());
     }
 }

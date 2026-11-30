@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{Driver, ExecOpts, Launch, Output, Port, StdoutReader, hc_session, run, run_stream};
@@ -88,23 +88,12 @@ impl Driver for Host {
             ));
         }
         let root = root.canonicalize().unwrap_or(root);
-        let mut pids: Vec<String> = fs::read_dir("/proc")
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .bytes()
-                    .all(|b| b.is_ascii_digit())
-            })
-            .filter(|e| fs::read_link(e.path().join("cwd")).is_ok_and(|c| c.starts_with(&root)))
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
+        let mut pids = pids_in(&root);
         if pids.is_empty() {
             return Ok(vec![]);
         }
-        pids.sort_by_key(|p| p.parse::<u64>().unwrap_or(0));
+        pids.sort_unstable();
+        let pids: Vec<String> = pids.iter().map(u64::to_string).collect();
         Ok(vec![format!(
             "processes still run in {} (pids {}): the host driver stops only the stew's hc core, and what they change from here on is lost",
             root.display(),
@@ -204,14 +193,99 @@ impl Driver for Host {
     }
 }
 
+/// The processes whose working directory is under `root`.
+#[cfg(target_os = "linux")]
+fn pids_in(root: &Path) -> Vec<u64> {
+    fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.file_name().to_str()?.parse::<u64>().ok()?, e.path())))
+        .filter(|(_, p)| fs::read_link(p.join("cwd")).is_ok_and(|c| c.starts_with(root)))
+        .map(|(pid, _)| pid)
+        .collect()
+}
+
+/// The processes whose working directory is under `root` (libproc: macOS has no /proc).
+/// Processes of other users are skipped (their cwd can't be read).
+#[cfg(target_os = "macos")]
+fn pids_in(root: &Path) -> Vec<u64> {
+    use std::ffi::CStr;
+    use std::mem::{size_of, zeroed};
+    // SAFETY: a null buffer asks for the count only
+    let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if n <= 0 {
+        return vec![];
+    }
+    // room for processes started meanwhile
+    let mut pids = vec![0 as libc::pid_t; n as usize + 64];
+    let bytes = (pids.len() * size_of::<libc::pid_t>()) as libc::c_int;
+    // SAFETY: the buffer holds `bytes` bytes; the return is the number of pids written
+    let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    pids.truncate(n.max(0) as usize);
+    pids.into_iter()
+        .filter(|&pid| pid > 0)
+        .filter(|&pid| {
+            // SAFETY: plain C struct, all zeroes is valid
+            let mut info: libc::proc_vnodepathinfo = unsafe { zeroed() };
+            let size = size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+            // SAFETY: the buffer is one proc_vnodepathinfo of `size` bytes
+            let got = unsafe {
+                libc::proc_pidinfo(
+                    pid,
+                    libc::PROC_PIDVNODEPATHINFO,
+                    0,
+                    (&raw mut info).cast(),
+                    size,
+                )
+            };
+            if got != size {
+                return false;
+            }
+            // vip_path is a NUL-terminated char[MAXPATHLEN], split in 32 rows by libc
+            let raw = &info.pvi_cdir.vip_path;
+            // SAFETY: [[c_char; 32]; 32] is 1024 contiguous c_chars
+            let flat: &[u8; 1024] = unsafe { &*(raw as *const _ as *const [u8; 1024]) };
+            CStr::from_bytes_until_nul(flat)
+                .ok()
+                .and_then(|c| c.to_str().ok())
+                .is_some_and(|c| Path::new(c).starts_with(root))
+        })
+        .map(|pid| pid as u64)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn pids_in_finds_a_process_by_its_cwd() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let dir = root.join("deep");
+        fs::create_dir(&dir).unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .current_dir(&dir)
+            .spawn()
+            .unwrap();
+        let pid = u64::from(child.id());
+        let found = pids_in(&root);
+        let elsewhere = pids_in(Path::new("/nonexistent-stew-root"));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(found.contains(&pid), "{pid} not in {found:?}");
+        assert!(!elsewhere.contains(&pid));
+    }
+
+    #[test]
     fn lifecycle() {
         let tmp = tempfile::tempdir().unwrap();
-        let h = Host::new(tmp.path().join("stews"), "/run/hub.sock".into());
+        // resolved: on macOS the temp dir is under /tmp, a link to /private/tmp, and `pwd`
+        // in a stew prints the resolved path
+        let base = tmp.path().canonicalize().unwrap();
+        let h = Host::new(base.join("stews"), "/run/hub.sock".into());
         let id = "brisk-otter";
         assert!(h.stews().unwrap().is_empty());
         assert!(
