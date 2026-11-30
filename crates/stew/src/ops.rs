@@ -57,6 +57,8 @@ pub struct NewArgs {
     pub start: bool,
     pub agent: Option<String>,
     pub model: Option<String>,
+    /// The claude account of the stew's place (`CLAUDE_ACCOUNT` in its env), never stored.
+    pub account: Option<String>,
     /// The stew the caller runs in.
     pub from: Option<String>,
 }
@@ -145,9 +147,22 @@ impl Hub {
         if (a.agent.is_some() || a.model.is_some()) && !a.start {
             return Err(fail!("--agent and --model go with --start"));
         }
+        if a.backlog && a.account.is_some() {
+            return Err(fail!(
+                "--account goes with a placed stew: not with --backlog"
+            ));
+        }
+        // the place's env (the account is the cell's: its agent inherits it)
+        let env = agent::account_env(a.account.as_deref())?;
         // the agent's command line, checked before anything exists
         let launch = if a.start {
-            let choice = agent::choose(config, a.agent.as_deref(), a.model.as_deref());
+            // the account on its command line too: a host's place has no env of its own
+            let choice = agent::choose(
+                config,
+                a.agent.as_deref(),
+                a.model.as_deref(),
+                a.account.as_deref(),
+            );
             Some((
                 choice.agent.clone(),
                 agent::command(&choice, agent::BRIEF_TASK)?,
@@ -238,6 +253,7 @@ impl Hub {
             &id,
             &site,
             driver.as_ref(),
+            &env,
             &notes_remote,
             &clones,
             &mut warnings,
@@ -305,6 +321,7 @@ impl Hub {
             id,
             &site,
             driver.as_ref(),
+            &[],
             &notes_remote,
             &clones,
             &mut warnings,
@@ -376,18 +393,21 @@ impl Hub {
     /// Makes the stew's place on the site, clones `notes/` (with the lock hook) and the
     /// repos, and connects it to the runtime (a failure to connect is a warning). A place
     /// that is there already is a placed stew: the driver refuses. A failure to clone takes the place
-    /// off the site again. The caller holds the stew busy and found it on no site.
+    /// off the site again. The caller holds the stew busy and found it on no site. `env`:
+    /// the place's own (`--account`).
+    #[allow(clippy::too_many_arguments)]
     fn place(
         &self,
         id: &str,
         site: &str,
         driver: &dyn Driver,
+        env: &[(String, String)],
         notes_remote: &str,
         clones: &[Checkout],
         warnings: &mut Vec<String>,
     ) -> Result<()> {
         progress(&format!("{id}: placing it on {site}"));
-        driver.create(id)?;
+        driver.create(id, env)?;
         let cloned = (|| -> Result<()> {
             let mut args = vec![notes_remote.to_string(), id.to_string()];
             for c in clones {
@@ -821,9 +841,10 @@ impl Hub {
         id: &str,
         agent: Option<&str>,
         model: Option<&str>,
+        account: Option<&str>,
         task: &str,
     ) -> Result<Reply> {
-        let choice = agent::choose(config, agent, model);
+        let choice = agent::choose(config, agent, model, account);
         let argv = agent::command(&choice, task)?;
         let (_, driver) = self.placed_driver(config, id)?;
         let mut warnings = Vec::new();

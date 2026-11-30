@@ -79,8 +79,10 @@ pub type StdoutReader<'a> = dyn FnMut(&mut dyn BufRead) -> Result<()> + 'a;
 
 pub trait Driver: Send + Sync {
     /// Makes the stew's place (bento: a cell, booting the box, and making it first when
-    /// there is none). One that is there already is a placed stew: an error.
-    fn create(&self, id: &str) -> Result<()>;
+    /// there is none). One that is there already is a placed stew: an error. `env`: what
+    /// everything run in it gets (bento: the cell's env; a host dir has no env: ignored
+    /// there, an agent gets it on its command line).
+    fn create(&self, id: &str, env: &[(String, String)]) -> Result<()>;
     /// Starts it (bento: boots the box) and makes sure it is there. Warnings.
     fn start(&self, id: &str) -> Result<Vec<String>>;
     /// Stops what runs in it, its own hc core and the agents' terminals with it; the place

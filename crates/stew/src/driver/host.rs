@@ -50,7 +50,7 @@ impl Host {
 }
 
 impl Driver for Host {
-    fn create(&self, id: &str) -> Result<()> {
+    fn create(&self, id: &str, _env: &[(String, String)]) -> Result<()> {
         let root = self.root_dir(id)?;
         fs::create_dir_all(&self.dir).map_err(|e| fail!("{}: {e}", self.dir.display()))?;
         match fs::create_dir(&root) {
@@ -220,10 +220,10 @@ mod tests {
                 .is_none()
         );
         assert!(h.exec(id, &["true".into()], None, false, None).is_err());
-        h.create(id).unwrap();
+        h.create(id, &[]).unwrap();
         let root = h.root(id).unwrap();
         assert!(root.ends_with("stews/brisk-otter"));
-        assert!(h.create(id).is_err(), "there already");
+        assert!(h.create(id, &[]).is_err(), "there already");
         assert_eq!(h.stews().unwrap()[id], "up");
 
         let sh = |s: &str| vec!["sh".to_string(), "-c".into(), s.into()];
@@ -261,8 +261,8 @@ mod tests {
     fn refuses_bad_ids_and_symlinks() {
         let tmp = tempfile::tempdir().unwrap();
         let h = Host::new(tmp.path().to_path_buf(), "/s".into());
-        assert!(h.create("../x").is_err());
-        assert!(h.create("a/b").is_err());
+        assert!(h.create("../x", &[]).is_err());
+        assert!(h.create("a/b", &[]).is_err());
         // a root that is a symlink is never followed by remove
         let outside = tmp.path().join("outside-keep");
         fs::create_dir(&outside).unwrap();

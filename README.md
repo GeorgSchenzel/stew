@@ -59,7 +59,7 @@ site's boxes, which takes only a short list, see The hub) and knows its stew fro
 
 | Command | What |
 |---|---|
-| `new [repos…] [--title t] [--brief f] [--backlog] [--site s] [--start [--agent a] [--model m]]` | an id and its branch; placed unless `--backlog` (on `--site`, else the caller's own site, else the default; refused while a site can't be asked); `--start` an agent on the brief; prints the id |
+| `new [repos…] [--title t] [--brief f] [--backlog] [--site s] [--account n] [--start [--agent a] [--model m]]` | an id and its branch; placed unless `--backlog` (on `--site`, else the caller's own site, else the default; refused while a site can't be asked); `--start` an agent on the brief; `--account` the claude account of everything in it (below); prints the id |
 | `up <id> [--site s]` | placed already (a site has its place): started and reconnected; `--site` naming another site refuses. Else placed from its lock (a branch's head wins over the locked commit; a branch gone from its remote is cloned at the default, with a warning; a detached HEAD at its commit; a locked remote that can't be reached refuses, naming `stew repo drop`), refused while a site can't be asked or its state is `deleted` |
 | `reconnect` | every placed stew started (a stopped box with placed stews boots) and connected again, the machines of stews placed nowhere forgotten; `stew-reconnect.service` runs it at login. A placed stew is meant to be running: after a reboot, a box that stopped, a core that lost its state. Host only |
 | `down <id> [--force] [--done]` | the pushed check, its machine forgotten by the hub's core, its agents and everything else in it stopped (bento: `cell stop`; on a host its hc core, and the processes still there are named), the site's sessions exported (refused only over its own), the check again, the last lock written on its branch by the hub (`--done`: and `state: done`, in that commit; a refused `down` changes nothing), then off its site; HOME is left alone. `up` keeps the state it finds |
@@ -68,7 +68,7 @@ site's boxes, which takes only a short list, see The hub) and knows its stew fro
 | `pull <id>` | a stew that is up: in each clone, then `notes/`, its upstream's remote fetched and the branch fast-forwarded only (`merge --ff-only`: changed files git need not touch stay); diverged, changed files in the way, no upstream, detached: left as it is and named; a line per repo, refused (2) when a fetch failed |
 | `repo add [<id>] <repo>` | clone a repo into a placed stew (in a stew: its own) |
 | `repo drop [<id>] <repo> [--force]` | take a repo (its clone's name in the lock) out of a stew: placed, after that clone's pushed check, the clone removed (the next notes commit or `down` records the lock); not placed, a new lock on its branch through the hub's mirror |
-| `agent <id> [--agent a] [--model m] "<task>"` | an agent in a placed stew, a tab of its herdr space |
+| `agent <id> [--agent a] [--model m] [--account n] "<task>"` | an agent in a placed stew, a tab of its herdr space |
 | `status [<id>] [--json]` | the board (by state; placement as the site's full name `<node>/<site>`, blocked, summary, repos, last log line), or one stew in full (its log; while it is up, the TCP ports something listens on in it, each with its URL, and its repos as they are now). `--json` is the board as the hub computes it for every view: `groups` (`active`, `backlog`, `done`, then any other state by name), each with its `stews` by their last commit, a stew with `busy` while a command works on it, one whose `stew.yaml` does not read in state `broken` (listed first) with its `error`, a placed one with `problem` while it can't be reached (`box stopped`, `not connected`, or hc's state and why; the board says `[<site>, <problem>: stew up <id>]`), and, while it is up, `clones`: each clone, then `notes/` as `notes`, `{name, branch, detached, dirty, ahead, upstream, remote}` (local only, no fetch: `branch` the short commit when detached, `dirty` changed or untracked files, `ahead` the commits not on its upstream's tracking ref, without one not on any remote ref; `src/scripts/repos.sh`, one exec per stew, at most every 30 s and again after a command on it; one that fails is a warning). A stew that is not up has its lock's `repos` only. Beside `groups`: `sites`, the names of the sites (the default first) and `default_site` |
 | `repo ls` | the repos stews have used, from their locks |
 | `exec <id> [--no-start] [-t] -- cmd…`, `enter <id>` | run in a placed stew; a shell in it (an agent's terminal: `hc attach <id>/<name>`) |
@@ -79,6 +79,14 @@ site's boxes, which takes only a short list, see The hub) and knows its stew fro
 A repo is a URL, or a name: the repo's name, or `owner/name` when two used repos share it,
 resolved against the locks on the hub's mirror.
 
+**Accounts** (`--account <name>`): which claude account an agent runs on, for this
+placement or this launch only: never written to `stew.yaml`, the lock or any config.
+`new --account` puts `CLAUDE_ACCOUNT=<name>` in the stew's cell env (bento: `cell create
+-e`), so every `claude` in it, `hc run -- claude …` too, runs on that account until the
+stew goes `down` (`up` places it without one); `agent --account` sets it for that agent
+alone (`env CLAUDE_ACCOUNT=<name> <agent> …`), over the cell's. The box's `claude` wrapper
+(bento's claude preset) reads it; `--model` routed by bento's `modelAccounts` wins over it.
+
 ## The hub
 `stew daemon`, on the host's socket and one for each site of boxes (systemd's, told apart
 by their names: `host`, else the site's; in the foreground `--socket` and `--box-socket
@@ -87,7 +95,7 @@ site=path`). The host's (`~/.local/state/stew/stew.sock`) is the host CLI's and 
 (`proto::Call`). A site's (`~/.local/state/stew/box.sock`, the bento channel's host end,
 which every process in every cell reaches) reads the same request as a `proto::BoxCall`:
 `status` (the whole board, but of the branches' warnings only its own stew's), `repo ls`,
-`new` (`--backlog`, or placed; `--start`, `--agent`, `--model` allowed), `up`, `repo add`,
+`new` (`--backlog`, or placed; `--start`, `--agent`, `--model`, `--account` allowed), `up`, `repo add`,
 `repo drop`, `agent`, `push` and `pull` (of its own stew only). That type has no `down`, `set`, `export`, `exec`
 or `enter`, no `--site` and no `--force`: a request with one of them does not parse and is
 refused as not available from a box. The site is the socket's, never the caller's word:
@@ -128,7 +136,8 @@ naming it (it could be there); an id two sites list is an error naming both.
   placed stew as a machine, reached through `stew exec <id> --no-start -- sh -c`, with one
   herdr space (a shell `stew-shell` labelled `herdr.space=stew`/`herdr.tab=shell`; each
   agent stew starts a tab of it). Each stew has its own core (`HC_SESSION=stew-<id>`) where
-  it lives; `down` stops it. `src/agent.rs`: the agents' command lines (claude, opencode).
+  it lives; `down` stops it. `src/agent.rs`: the agents' command lines (claude, opencode, antigravity: `agy -i
+  <task>`); antigravity's sessions are not exported yet (they stay on the box's disk).
 - `src/transcripts.rs`: one pass per site (`export.sh` outside every cell) over every
   session there (in a box all of HOME; on a host what ran in the site's dir), claude's jsonl
   files and opencode's sessions, filed as `<id>/<agent>-<session>.json[l]` plus
@@ -145,9 +154,10 @@ naming it (it could be there); an id two sites list is an error naming both.
   appended after `stored_size`; `send`'s output is streamed (`driver::run_stream`, stopped
   after 5 minutes without a byte) and written as it comes, a line at a time.
 - `skills/`: the stew skill and hc's stub, in the package (`share/stew/skills`); the
-  module links them into the host's skills dirs (`hostSkills`), and a box gets a copy of
-  the host's skills dir at each boot (`bento.skillsFrom`): what the host's agent has, the
-  boxed agent has.
+  module links them into one shared host dir (`hostSkills.dir`, `~/.agents/skills`). The
+  host's agents read that dir (their skills dirs linked to it by the user's config), and
+  bento copies it into each box agent's skills dir at each boot
+  (`programs.bento.skillsFrom`): stew knows no agent's skills path.
 - `herdr/`: herdr-app's `stews` panel and layout. The panel polls `stew status --json`
   (every 5 s) and renders the board as it comes (the hub's groups, their order and
   `busy`): title and id, then the site, a blocked marker, the last log line. A placed stew
@@ -251,11 +261,11 @@ tools from bento's config.
 `settings.sites` (exactly one: bento's channels are the same for every box, so a second, or
 none, is an evaluation error): its box socket, and stew's parts of
 bento's config: the `stew` channel to the hub's box socket (`bento.hubSocket`, default
-`~/.local/state/stew/box.sock`), the tools `stew` and `hc` from `bento.flake`, a copy of
-the host's skills dir in both agents' skills dirs at each boot (`bento.skillsFrom`,
-default `~/.claude/skills`; bento follows the links in it; a missing dir fails a box's
-boot), `STEW_HUB`. `hostSkills.enable` (on by default with `bento.enable`) and
-`herdr.enable` link the skills and the panel.
+`~/.local/state/stew/box.sock`), the tools `stew` and `hc` from `bento.flake`,
+`STEW_HUB`. Skills in boxes are bento's (`programs.bento.skillsFrom =
+"~/.agents/skills"`); `services.stew.bento.skillsFrom` is gone. `hostSkills.enable` (on by
+default with `bento.enable`) links the stew and herdr-core skills into `hostSkills.dir`
+(default `.agents/skills` under HOME), and `herdr.enable` the panel.
 
 Development (no cargo on the host): `nix develop --no-pure-eval -c just test`, and
 `just check` for fmt and clippy. The tests use scratch remotes in temp dirs, their own

@@ -52,8 +52,11 @@ Other stews:
   from this one: its `from:` says so); prints its id. The brief becomes its
   `notes/BRIEF.md`; with `--start` an agent begins on it, else it waits for a human.
   `--backlog` only records it, placed nowhere.
-- `stew agent <id> "<task>"`: an agent in another placed stew (from a box: one placed in
-  this box).
+- `stew agent <id> [--agent claude|opencode|antigravity] [--model <m>] [--account <a>]
+  "<task>"`: an agent in another placed stew (from a box: one placed in this box).
+  `--account` picks the claude account for that agent; on `stew new` it is the account of
+  everything in the new stew. Only when the person asked for one (the box-agents skill, if
+  present, lists the accounts).
 - From a box, `stew` takes only `status`, `repo ls`/`add`/`drop`, `new`, `up` and `agent`,
   on this box's site; `down`, `--force`, `--site`, `exec`, `enter` and `export` are
   Georg's, on the host.

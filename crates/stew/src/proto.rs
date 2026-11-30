@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// Bumped when a request or reply changes incompatibly.
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 
 /// The longest request line the daemon reads (a brief travels inside one).
 pub const MAX_REQUEST: u64 = 4 << 20;
@@ -74,6 +74,9 @@ pub enum Call {
         agent: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        /// The claude account (`CLAUDE_ACCOUNT` in the env): never stored.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
     },
     /// Places a stew from its lock (one placed already: reconnects it).
     Up {
@@ -122,6 +125,9 @@ pub enum Call {
         agent: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        /// The claude account (`CLAUDE_ACCOUNT` in the env): never stored.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
         task: String,
     },
     /// The board: every stew by state with its placement (`id`: that one in full).
@@ -174,6 +180,8 @@ pub enum BoxCall {
         agent: Option<String>,
         #[serde(default)]
         model: Option<String>,
+        #[serde(default)]
+        account: Option<String>,
     },
     Up {
         id: String,
@@ -201,6 +209,8 @@ pub enum BoxCall {
         agent: Option<String>,
         #[serde(default)]
         model: Option<String>,
+        #[serde(default)]
+        account: Option<String>,
         task: String,
     },
     Status {

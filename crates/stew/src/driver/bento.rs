@@ -147,7 +147,7 @@ pub fn parse_ports(json: &str) -> Result<Vec<Port>> {
 
 impl Driver for Bento {
     /// A missing box is made first (the site names it): only here, where a stew is placed.
-    fn create(&self, id: &str) -> Result<()> {
+    fn create(&self, id: &str, env: &[(String, String)]) -> Result<()> {
         id::check(id)?;
         let mut args = vec![
             "cell".to_string(),
@@ -155,7 +155,7 @@ impl Driver for Bento {
             self.box_name.clone(),
             id.to_string(),
         ];
-        for (k, v) in self.cell_env(id) {
+        for (k, v) in self.cell_env(id).into_iter().chain(env.iter().cloned()) {
             args.push("-e".into());
             args.push(format!("{k}={v}"));
         }
@@ -519,15 +519,26 @@ exit "$(cat "$d/$k.code" 2>/dev/null || echo 0)"
         let b = f.bento();
 
         // create: a cell of the site's box with its own hc session
-        b.create(ID).unwrap();
+        b.create(ID, &[]).unwrap();
         assert_eq!(
             f.calls(),
             [format!(
                 "cell create dev {ID} -e HC_SESSION=stew-{ID} -e XDG_RUNTIME_DIR=/var/run/hc"
             )]
         );
+        // a place's own env after the cell's
+        let w = Fake::new();
+        w.bento()
+            .create(ID, &[("CLAUDE_ACCOUNT".into(), "work".into())])
+            .unwrap();
+        assert_eq!(
+            w.calls(),
+            [format!(
+                "cell create dev {ID} -e HC_SESSION=stew-{ID} -e XDG_RUNTIME_DIR=/var/run/hc -e CLAUDE_ACCOUNT=work"
+            )]
+        );
         f.answer("cell-create", 123, "", "bento: cell exists\n");
-        assert!(b.create(ID).is_err(), "there already");
+        assert!(b.create(ID, &[]).is_err(), "there already");
         f.calls();
         // no box: the site's is made (one made meanwhile is fine), then the cell; bento
         // still saying no box after that is an error
@@ -536,19 +547,19 @@ exit "$(cat "$d/$k.code" 2>/dev/null || echo 0)"
             format!("cell create dev {ID} -e HC_SESSION=stew-{ID} -e XDG_RUNTIME_DIR=/var/run/hc");
         for made in [0, 123] {
             f.answer("create", made, "", "");
-            let e = b.create(ID).unwrap_err().to_string();
+            let e = b.create(ID, &[]).unwrap_err().to_string();
             assert!(e.contains("box dev does not exist"), "{e}");
             assert_eq!(f.calls(), [cell.as_str(), "create dev", cell.as_str()]);
         }
         f.answer("create", 125, "", "bento: no space for the disk\n");
-        let e = b.create(ID).unwrap_err().to_string();
+        let e = b.create(ID, &[]).unwrap_err().to_string();
         assert!(
             e.contains("bento create dev: bento: no space for the disk (exit 125)"),
             "{e}"
         );
         assert_eq!(f.calls(), [cell.as_str(), "create dev"]);
         f.answer("cell-create", 125, "", "bento: disk full\n");
-        let e = b.create(ID).unwrap_err().to_string();
+        let e = b.create(ID, &[]).unwrap_err().to_string();
         assert!(e.contains("disk full (exit 125)"), "{e}");
         f.calls();
 

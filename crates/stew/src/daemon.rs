@@ -146,6 +146,7 @@ impl Hub {
                 start,
                 agent,
                 model,
+                account,
             } => self.new_stew(
                 config,
                 crate::ops::NewArgs {
@@ -157,6 +158,7 @@ impl Hub {
                     start,
                     agent,
                     model,
+                    account,
                     from: caller.map(String::from),
                 },
             ),
@@ -190,10 +192,18 @@ impl Hub {
                 id,
                 agent,
                 model,
+                account,
                 task,
             } => {
                 here(&id)?;
-                self.agent(config, &id, agent.as_deref(), model.as_deref(), &task)
+                self.agent(
+                    config,
+                    &id,
+                    agent.as_deref(),
+                    model.as_deref(),
+                    account.as_deref(),
+                    &task,
+                )
             }
             BoxCall::Status { id } => self.status(config, id.as_deref(), Warn::Own(caller)),
             BoxCall::RepoLs => self.repos(config),
@@ -211,6 +221,7 @@ impl Hub {
                 start,
                 agent,
                 model,
+                account,
             } => self.new_stew(
                 config,
                 crate::ops::NewArgs {
@@ -222,6 +233,7 @@ impl Hub {
                     start,
                     agent,
                     model,
+                    account,
                     from: caller.map(String::from),
                 },
             ),
@@ -238,8 +250,16 @@ impl Hub {
                 id,
                 agent,
                 model,
+                account,
                 task,
-            } => self.agent(config, &id, agent.as_deref(), model.as_deref(), &task),
+            } => self.agent(
+                config,
+                &id,
+                agent.as_deref(),
+                model.as_deref(),
+                account.as_deref(),
+                &task,
+            ),
             Call::Status { id } => self.status(config, id.as_deref(), Warn::Every),
             Call::RepoLs => self.repos(config),
             Call::Where {
@@ -474,6 +494,7 @@ mod tests {
             start: !backlog,
             agent: None,
             model: Some("m".into()),
+            account: Some("work".into()),
         };
         let up = |site: Option<&str>| Call::Up {
             id: id(),
@@ -488,6 +509,7 @@ mod tests {
             id: id(),
             agent: None,
             model: None,
+            account: Some("work".into()),
             task: "t".into(),
         };
         let add = Call::RepoAdd {

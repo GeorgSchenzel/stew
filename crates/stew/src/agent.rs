@@ -1,13 +1,14 @@
 //! Agent command lines: stew builds them itself, a few lines per agent, no launcher. The
-//! model is passed through as given (both agents call the flag `--model`), never validated
+//! model is passed through as given (every agent calls the flag `--model`), never validated
 //! or translated. Permission prompts and accounts are the box's business (bento's presets),
-//! never a flag added here.
+//! never a flag added here: an account chosen for one launch is only `CLAUDE_ACCOUNT` in
+//! its env, which the box's `claude` wrapper reads.
 
 use crate::config::Config;
 use crate::error::{Result, fail};
 
 /// The agents stew knows how to start.
-pub const AGENTS: &[&str] = &["claude", "opencode"];
+pub const AGENTS: &[&str] = &["claude", "opencode", "antigravity"];
 
 /// The agent when neither the call nor the config names one.
 pub const DEFAULT_AGENT: &str = "claude";
@@ -15,16 +16,47 @@ pub const DEFAULT_AGENT: &str = "claude";
 /// What `new --start` gives the agent.
 pub const BRIEF_TASK: &str = "Your brief is in notes/BRIEF.md.";
 
-/// What an agent starts as: which agent and its model.
+/// What an agent starts as: which agent, its model, and the claude account its env names
+/// (never stored: it is the launch's alone).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Choice {
     pub agent: String,
     pub model: Option<String>,
+    pub account: Option<String>,
+}
+
+/// An account name as bento's claude preset takes it (`claude-<name>`).
+pub fn check_account(a: &str) -> Result<()> {
+    let ok = a.len() <= 64
+        && a.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && a.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    if ok {
+        Ok(())
+    } else {
+        Err(fail!("'{a}' is not an account name"))
+    }
+}
+
+/// The env a stew's place gets for `--account`: the box's `claude` reads it.
+pub fn account_env(account: Option<&str>) -> Result<Vec<(String, String)>> {
+    match account {
+        None => Ok(vec![]),
+        Some(a) => {
+            check_account(a)?;
+            Ok(vec![("CLAUDE_ACCOUNT".into(), a.into())])
+        }
+    }
 }
 
 /// What a call ends up with: the call's, else the config's. The config's model goes only
 /// with the config's agent (another agent's model names differ).
-pub fn choose(config: &Config, agent: Option<&str>, model: Option<&str>) -> Choice {
+pub fn choose(
+    config: &Config,
+    agent: Option<&str>,
+    model: Option<&str>,
+    account: Option<&str>,
+) -> Choice {
     let configured = config.agent.as_deref().unwrap_or(DEFAULT_AGENT);
     let agent = agent.unwrap_or(configured).to_string();
     let model = match model {
@@ -32,7 +64,11 @@ pub fn choose(config: &Config, agent: Option<&str>, model: Option<&str>) -> Choi
         None if agent == configured => config.model.clone(),
         None => None,
     };
-    Choice { agent, model }
+    Choice {
+        agent,
+        model,
+        account: account.map(String::from),
+    }
 }
 
 /// The agent's argv for a task.
@@ -49,11 +85,19 @@ pub fn command(c: &Choice, task: &str) -> Result<Vec<String>> {
     {
         return Err(fail!("'{m}' is not a model name"));
     }
+    // `env CLAUDE_ACCOUNT=<a> <agent> …`: for this launch only, over the cell's own
+    let env: Vec<String> = match &c.account {
+        Some(a) => {
+            check_account(a)?;
+            vec!["env".into(), format!("CLAUDE_ACCOUNT={a}")]
+        }
+        None => vec![],
+    };
     let model = c
         .model
         .iter()
         .flat_map(|m| ["--model".to_string(), m.clone()]);
-    Ok(match c.agent.as_str() {
+    let argv: Vec<String> = match c.agent.as_str() {
         "claude" => ["claude".to_string()]
             .into_iter()
             .chain(model)
@@ -65,13 +109,20 @@ pub fn command(c: &Choice, task: &str) -> Result<Vec<String>> {
             .chain(model)
             .chain(["--prompt".to_string(), task.to_string()])
             .collect(),
+        // agy: `-i` starts on the task and stays interactive (`-p` would exit)
+        "antigravity" => ["agy".to_string()]
+            .into_iter()
+            .chain(model)
+            .chain(["-i".to_string(), task.to_string()])
+            .collect(),
         other => {
             return Err(fail!(
                 "unknown agent '{other}' (agents: {})",
                 AGENTS.join(", ")
             ));
         }
-    })
+    };
+    Ok(env.into_iter().chain(argv).collect())
 }
 
 #[cfg(test)]
@@ -87,6 +138,7 @@ mod tests {
             &Choice {
                 agent: agent.into(),
                 model: model.map(String::from),
+                account: None,
             },
             task,
         )
@@ -117,6 +169,14 @@ mod tests {
                 "t"
             ])
         );
+        assert_eq!(
+            command("antigravity", None, "t").unwrap(),
+            v(&["agy", "-i", "t"])
+        );
+        assert_eq!(
+            command("antigravity", Some("gemini-4-neon-high"), "t").unwrap(),
+            v(&["agy", "--model", "gemini-4-neon-high", "-i", "t"])
+        );
         // a prompt with quotes, newlines and shell words stays one argument
         let task = "it's \"x\"\n$(rm -rf /) `y`";
         assert_eq!(command("claude", None, task).unwrap()[1], task);
@@ -130,8 +190,47 @@ mod tests {
     }
 
     #[test]
+    fn an_account_is_the_launchs_env() {
+        let with = |agent: &str, account: &str| {
+            super::command(
+                &Choice {
+                    agent: agent.into(),
+                    model: Some("fable".into()),
+                    account: Some(account.into()),
+                },
+                "t",
+            )
+        };
+        assert_eq!(
+            with("claude", "work").unwrap(),
+            v(&[
+                "env",
+                "CLAUDE_ACCOUNT=work",
+                "claude",
+                "--model",
+                "fable",
+                "t"
+            ])
+        );
+        assert_eq!(
+            with("antigravity", "work").unwrap()[..3],
+            v(&["env", "CLAUDE_ACCOUNT=work", "agy"])
+        );
+        for bad in ["", "-x", "a b", "a=b", "../x", "a;b"] {
+            assert!(with("claude", bad).is_err(), "{bad:?}");
+            assert!(account_env(Some(bad)).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            account_env(Some("work-2")).unwrap(),
+            vec![("CLAUDE_ACCOUNT".to_string(), "work-2".to_string())]
+        );
+        assert!(account_env(None).unwrap().is_empty());
+    }
+
+    #[test]
     fn choosing() {
         let am = |c: Choice| (c.agent, c.model);
+        let choose = |c: &Config, a, m| choose(c, a, m, None);
         let s = |x: &str| Some(x.to_string());
         let cfg: Config = serde_yaml::from_str("agent: opencode\nmodel: m1\n").unwrap();
         assert_eq!(am(choose(&cfg, None, None)), ("opencode".into(), s("m1")));

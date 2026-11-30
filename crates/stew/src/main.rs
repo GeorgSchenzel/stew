@@ -40,12 +40,16 @@ enum Cmd {
         /// Start an agent on the brief
         #[arg(long, requires = "brief")]
         start: bool,
-        /// The agent for --start (claude, opencode; default from config.yaml)
+        /// The agent for --start (claude, opencode, antigravity; default from config.yaml)
         #[arg(long, requires = "start")]
         agent: Option<String>,
         /// Its model, passed through as --model
         #[arg(long, requires = "start")]
         model: Option<String>,
+        /// The claude account of everything in the stew (CLAUDE_ACCOUNT in its cell's env;
+        /// never stored: gone after `down`)
+        #[arg(long, conflicts_with = "backlog")]
+        account: Option<String>,
     },
     /// Place a stew on a site from its lock (placed already: start and reconnect it)
     Up {
@@ -83,11 +87,14 @@ enum Cmd {
     /// Start an agent in a placed stew on a task; prints its address
     Agent {
         id: String,
-        /// claude, opencode (default from config.yaml)
+        /// claude, opencode, antigravity (default from config.yaml)
         #[arg(long)]
         agent: Option<String>,
         #[arg(long)]
         model: Option<String>,
+        /// The claude account of this agent (CLAUDE_ACCOUNT in its env), over the stew's
+        #[arg(long)]
+        account: Option<String>,
         task: String,
     },
     /// The board: every stew by state, with its placement; with an id, that stew in full
@@ -217,6 +224,7 @@ fn run(cli: Cli) -> Result<u8> {
             start,
             agent,
             model,
+            account,
         } => {
             let brief = brief.map(|f| read_brief(&f)).transpose()?;
             let call_ = Call::New {
@@ -228,6 +236,7 @@ fn run(cli: Cli) -> Result<u8> {
                 start,
                 agent,
                 model,
+                account,
             };
             match call(&paths, call_)? {
                 Reply::Created {
@@ -297,6 +306,7 @@ fn run(cli: Cli) -> Result<u8> {
             id,
             agent,
             model,
+            account,
             task,
         } => match call(
             &paths,
@@ -304,6 +314,7 @@ fn run(cli: Cli) -> Result<u8> {
                 id,
                 agent,
                 model,
+                account,
                 task,
             },
         )? {
