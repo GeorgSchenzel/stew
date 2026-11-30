@@ -61,7 +61,7 @@ site's boxes, which takes only a short list, see The hub) and knows its stew fro
 |---|---|
 | `new [repos…] [--title t] [--brief f] [--backlog] [--site s] [--account n] [--start [--agent a] [--model m]]` | an id and its branch; placed unless `--backlog` (on `--site`, else the caller's own site, else the default; refused while a site can't be asked); `--start` an agent on the brief; `--account` the claude account of everything in it (below); prints the id |
 | `up <id> [--site s]` | placed already (a site has its place): started and reconnected; `--site` naming another site refuses. Else placed from its lock (a branch's head wins over the locked commit; a branch gone from its remote is cloned at the default, with a warning; a detached HEAD at its commit; a locked remote that can't be reached refuses, naming `stew repo drop`), refused while a site can't be asked or its state is `deleted` |
-| `reconnect` | every placed stew started (a stopped box with placed stews boots) and connected again, the machines of stews placed nowhere forgotten; `stew-reconnect.service` runs it at login. A placed stew is meant to be running: after a reboot, a box that stopped, a core that lost its state. Host only |
+| `reconnect` | every placed stew started (a stopped box with placed stews boots) and connected again, the machines of stews placed nowhere forgotten; `stew-reconnect` (Nix) runs it at login. A placed stew is meant to be running: after a reboot, a box that stopped, a core that lost its state. Host only |
 | `down <id> [--force] [--done]` | the pushed check, its machine forgotten by the hub's core, its agents and everything else in it stopped (bento: `cell stop`; on a host its hc core, and the processes still there are named), the site's sessions exported (refused only over its own), the check again, the last lock written on its branch by the hub (`--done`: and `state: done`, in that commit; a refused `down` changes nothing), then off its site; HOME is left alone. `up` keeps the state it finds |
 | `set <id> state=<s>` | `backlog`, `active`, `done` or `deleted` (refused while placed); any other key is refused. Not placed: a commit on its branch through the hub's mirror; placed: a commit in its `notes/`, pushed from there when that push carries it alone (`notes/` ahead of its remote already: committed, not pushed, a warning; `src/scripts/set.sh`; refused on uncommitted changes to its `stew.yaml` or a push that does not go, which leaves `notes/` as it was; no hook, no other file). Host only |
 | `push <id>` | a stew that is up: in each clone, then `notes/`, the branch it is on pushed to its upstream (one without: to origin, else its only remote, under its own name, its upstream set); never forced, a detached HEAD skipped, uncommitted files left and named (`down` still refuses them); a line per repo (`pushed`, `nothing to push`, `rejected: …`, `skipped: …`), refused (2) when one was rejected or failed (`src/scripts/sync.sh`) |
@@ -89,7 +89,8 @@ alone (`env CLAUDE_ACCOUNT=<name> <agent> …`), over the cell's. The box's `cla
 
 ## The hub
 `stew daemon`, on the host's socket and one for each site of boxes (systemd's, told apart
-by their names: `host`, else the site's; in the foreground `--socket` and `--box-socket
+by their names: `host`, else the site's; without socket activation, as in the foreground
+or under launchd, it binds them itself: `--socket` (default the host's) and `--box-socket
 site=path`). The host's (`~/.local/state/stew/stew.sock`) is the host CLI's and host stews'
 (the host driver's `STEW_HUB`: the host is no sandbox) and takes every call
 (`proto::Call`). A site's (`~/.local/state/stew/box.sock`, the bento channel's host end,
@@ -202,7 +203,8 @@ host goes into the transcripts repo**: one that ran in a host site's stew under 
 warning, never a refusal of `down`.
 
 ## Install
-With home-manager:
+Linux (systemd) or macOS (launchd): x86_64-linux, aarch64-linux, aarch64-darwin. With
+home-manager:
 
 ```nix
 # flake.nix
@@ -239,10 +241,11 @@ What must outlive a reboot (with impermanence: persist it):
 
 - `~/.local/state/herdr-core`: the hc cores' state, the hub's machines and each host stew's
   terminals. With it a reboot brings the stews back by itself (hc redials its machines, a
-  kept shell is started again); without it `stew-reconnect.service` connects them again at
+  kept shell is started again); without it `stew-reconnect` connects them again at
   login, each with a new shell. The agents that ran are gone either way.
 
-Not needed: `~/.local/state/stew` (the sockets; systemd makes them).
+Not needed: `~/.local/state/stew` (the sockets; systemd or the daemon makes them). On
+macOS bento's box addresses need their `lo0` aliases again after a boot (bento's README).
 
 ## Nix
 `homeManagerModules.default` (`services.stew.enable`): the package, hc, `settings` as
@@ -251,9 +254,16 @@ Not needed: `~/.local/state/stew` (the sockets; systemd makes them).
 `stew-box.socket` (`%S/stew/box.sock`, named after the bento site) and `stew.service`
 (its sockets), `stew-hc.service`
 (the hub's hc core), `stew-reconnect.service` (`stew reconnect`, at login),
-`stew-hourly.timer` (`stew export`). ExecStart names store paths;
-the daemon and the core are started through the user's login shell (`%s -lc 'exec …'`),
-so their PATH is the one a terminal has. An agent in a host stew inherits the core's, so
+`stew-hourly.timer` (`stew export`). On macOS the same as launchd agents in the login
+session (`nix/launchd.nix`, labels `org.nix-community.home.<name>`, logs
+`~/Library/Logs/stew-<name>.log`): `stew` (the daemon, binding its sockets itself, restarted
+when it fails), `stew-hc`, `stew-reconnect` (at login, after the daemon's socket is there)
+and `stew-hourly` (on the hour; one missed while asleep runs at wake). There `herdr-core
+serve` hands the core to launchd and exits (at once while a core runs), so `stew-hc` is a
+watchdog: `serve` at login and every 60 s. ExecStart (ProgramArguments) names store paths;
+the daemon and the core are started through the user's login shell (`$SHELL -lc 'exec
+…'`; launchd: the shell of the user's record when SHELL is unset), so their PATH is the one
+a terminal has. An agent in a host stew inherits the core's, so
 it may run what the user may; the daemon finds git, ssh, hc, `stew`, bento and opencode
 (for the export of a host site's sessions) there, by name. Agents in boxes get their
 tools from bento's config.
@@ -267,7 +277,7 @@ bento's config: the `stew` channel to the hub's box socket (`bento.hubSocket`, d
 default with `bento.enable`) links the stew and herdr-core skills into `hostSkills.dir`
 (default `.agents/skills` under HOME), and `herdr.enable` the panel.
 
-Development (no cargo on the host): `nix develop --no-pure-eval -c just test`, and
+Development (no cargo on the host; Linux or macOS): `nix develop --no-pure-eval -c just test`, and
 `just check` for fmt and clippy. The tests use scratch remotes in temp dirs, their own
 HOME, XDG dirs and sockets, the host driver and a stand-in bento; the agents test runs its
 own hc cores (hc is in the dev shell). Packages: `nix build .#stew`, `.#herdr-core`.

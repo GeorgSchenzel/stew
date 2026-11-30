@@ -122,7 +122,7 @@ stays; `stew up` places it again, with the state it finds.
 |---|---|---|
 | The hub's mirror of the notes repo | `~/.local/share/stew/artifacts.git` | the notes remote |
 | The transcripts checkout | `~/.local/share/stew/transcripts` | the transcripts remote (an export not yet pushed waits here) |
-| The sockets | `~/.local/state/stew/` | systemd |
+| The sockets | `~/.local/state/stew/` | systemd (Linux), the daemon (macOS) |
 | The config | `~/.config/stew/config.yaml` | `services.stew.settings`, or written by hand |
 
 **Transcripts** (`transcripts:` in the config, a repo of its own): every agent
