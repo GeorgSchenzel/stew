@@ -23,8 +23,8 @@
         herdr-core = pkgs.callPackage ./nix/herdr-core.nix { };
       });
 
-      # `services.stew` (nix/home-manager.nix): the hub (systemd units on linux; on darwin
-      # the packages, launchd agents to come)
+      # `services.stew` (nix/home-manager.nix): the hub (systemd units on linux, launchd
+      # agents on darwin)
       homeManagerModules.stew = import ./nix/home-manager.nix self systems;
       homeManagerModules.default = self.homeManagerModules.stew;
 

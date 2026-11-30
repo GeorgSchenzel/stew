@@ -1,6 +1,6 @@
 # services.stew on home-manager: stew (the daemon and the CLI), hc, the hub's units
-# (./units.nix): the daemon on its sockets, the always-on hc core, the reconnect at login
-# and the hourly timer
+# (./units.nix, systemd on Linux; ./launchd.nix, launchd agents on macOS): the daemon on its
+# sockets, the always-on hc core, the reconnect at login and the hourly timer
 # (sessions export to the transcripts repo), and `settings` as stew's config.yaml. The
 # packages default to this flake's; the daemon and the core run with the PATH of the user's
 # login shell, so what host stews' agents may run is what the user may.
@@ -173,6 +173,22 @@ in
             stew = cfg.package;
             hc = cfg.hcPackage;
             inherit boxSite;
+          }
+        );
+
+        launchd.agents = lib.mkIf (supported && pkgs.stdenv.hostPlatform.isDarwin) (
+          let
+            home = config.home.homeDirectory;
+          in
+          import ./launchd.nix {
+            inherit lib pkgs boxSite;
+            stew = cfg.package;
+            hc = cfg.hcPackage;
+            # the daemon's default socket (stew's state dir, ~/.local/state/stew)
+            hostSocket = "${home}/.local/state/stew/stew.sock";
+            # the same socket bento's `stew` channel names
+            boxSocket = lib.replaceStrings [ "~/" ] [ "${home}/" ] cfg.bento.hubSocket;
+            logDir = "${home}/Library/Logs";
           }
         );
       })
