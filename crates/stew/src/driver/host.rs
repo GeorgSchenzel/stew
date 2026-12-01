@@ -41,12 +41,55 @@ impl Host {
         }
     }
 
-    fn env(&self, id: &str) -> Vec<(String, String)> {
-        vec![
+    fn env(&self, id: &str) -> Result<Vec<(String, String)>> {
+        let mut env = vec![
             ("STEW_HUB".into(), self.hub.to_string_lossy().into_owned()),
             ("HC_SESSION".into(), hc_session(id)),
-        ]
+        ];
+        if let Some(dir) = runtime_dir()? {
+            env.push(("XDG_RUNTIME_DIR".into(), dir.to_string_lossy().into_owned()));
+        }
+        Ok(env)
     }
+}
+
+/// A runtime dir for the stews' hc cores where the system has none (macOS: no
+/// `XDG_RUNTIME_DIR`, no `/run/user/<uid>`), else None (theirs is inherited). hc would put
+/// its sockets in its state dir there, `~/.local/state/herdr-core/<session>/`, and a
+/// terminal's holder socket in it, `<session>.holder.<8 hex>.sock`, is longer than a unix
+/// socket path may be (103 bytes on macOS) for longer ids. In a runtime dir they are flat,
+/// `<dir>/herdr-core/<session>…`: with ids of at most 32 bytes the dir may take 33.
+/// `/tmp/stew-<uid>`, made owner-only; one that isn't ours and owner-only is refused.
+fn runtime_dir() -> Result<Option<PathBuf>> {
+    if std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| !d.is_empty()) {
+        return Ok(None);
+    }
+    // SAFETY: getuid has no failure mode
+    let uid = unsafe { libc::getuid() };
+    if Path::new(&format!("/run/user/{uid}")).is_dir() {
+        return Ok(None);
+    }
+    let dir = PathBuf::from(format!("/tmp/stew-{uid}"));
+    owner_only_dir(&dir, uid)?;
+    Ok(Some(dir))
+}
+
+/// Makes `dir` (mode 0700) or checks the one there: a real dir of `uid`, owner-only.
+fn owner_only_dir(dir: &Path, uid: u32) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    match fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(fail!("cannot create {}: {e}", dir.display())),
+    }
+    let m = fs::symlink_metadata(dir).map_err(|e| fail!("{}: {e}", dir.display()))?;
+    if !m.is_dir() || m.uid() != uid || m.mode() & 0o077 != 0 {
+        return Err(fail!(
+            "{} is not an owner-only dir of uid {uid}: refusing it as the stews' runtime dir",
+            dir.display()
+        ));
+    }
+    Ok(())
 }
 
 impl Driver for Host {
@@ -134,7 +177,7 @@ impl Driver for Host {
         Ok(Launch {
             argv: argv.to_vec(),
             cwd: Some(root),
-            env: self.env(id),
+            env: self.env(id)?,
         })
     }
 
@@ -329,6 +372,36 @@ mod tests {
         h.remove(id).unwrap();
         assert!(h.stews().unwrap().is_empty());
         h.remove(id).unwrap();
+    }
+
+    #[test]
+    fn owner_only_dir_is_made_and_checked() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        // SAFETY: getuid has no failure mode
+        let uid = unsafe { libc::getuid() };
+        let dir = tmp.path().join("rt");
+        owner_only_dir(&dir, uid).unwrap();
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        owner_only_dir(&dir, uid).unwrap();
+        assert!(owner_only_dir(&dir, uid + 1).is_err(), "another's");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(owner_only_dir(&dir, uid).is_err(), "open to others");
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(owner_only_dir(&link, uid).is_err(), "a symlink");
+    }
+
+    #[test]
+    fn runtime_dir_is_short_enough_for_any_id() {
+        // the dir, `/herdr-core/`, and the longest socket name of a 32-byte id
+        let session = hc_session(&"a".repeat(32));
+        let holder = format!("{session}.holder.0123abcd.sock");
+        let path = format!("/tmp/stew-{}/herdr-core/{holder}", u32::MAX);
+        assert!(path.len() <= 103, "{} bytes", path.len());
     }
 
     #[test]
