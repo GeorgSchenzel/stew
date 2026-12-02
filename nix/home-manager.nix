@@ -7,7 +7,11 @@
 # `hostSkills.enable` (off by default, on with `bento.enable`) links the stew skill and hc's
 # stub, from the package, into one shared host skills dir (`hostSkills.dir`,
 # ~/.agents/skills), which the host's agents and bento's boxes (`programs.bento.skillsFrom`)
-# read from; stew knows no agent's own skills dir. `herdr.enable` (off by default) links the
+# read from; stew knows no agent's own skills dir. `hostInstructions.enable` (on with
+# `hostSkills.enable`) links the agents' global instructions (../agents/AGENTS.md: what an
+# agent in a stew must do without loading a skill) to `hostInstructions.file`
+# (~/.agents/AGENTS.md, which bento's `instructionsFrom` copies into boxes) and to each of
+# `hostInstructions.links`, the host agents' global instruction files. `herdr.enable` (off by default) links the
 # herdr-app `stews` panel and the `stews` layout that shows it (../herdr) into herdr-app's
 # config dir, file by file (the dirs stay herdr-app's).
 # With bento's module (`programs.bento`) imported, `bento.enable` (off by default) wires the
@@ -80,6 +84,35 @@ in
         herdr-core skills into (`<dir>/stew/SKILL.md`, `<dir>/herdr-core/SKILL.md`).
       '';
     };
+    hostInstructions.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = cfg.hostSkills.enable;
+      defaultText = lib.literalExpression "config.services.stew.hostSkills.enable";
+      description = ''
+        The agents' global instructions (`share/stew/AGENTS.md`: the few rules every agent in
+        a stew follows without loading a skill), linked to `hostInstructions.file` and to each
+        of `hostInstructions.links`. Point bento's `programs.bento.instructionsFrom` at
+        `hostInstructions.file` for boxes.
+      '';
+    };
+    hostInstructions.file = lib.mkOption {
+      type = lib.types.str;
+      default = ".agents/AGENTS.md";
+      description = "The shared instructions file, relative to HOME (next to the skills dir).";
+    };
+    hostInstructions.links = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [
+        ".claude/CLAUDE.md"
+        ".config/opencode/AGENTS.md"
+        ".gemini/AGENTS.md"
+      ];
+      description = ''
+        The host agents' global instruction files, relative to HOME, linked to the same file:
+        claude's user CLAUDE.md, opencode's global AGENTS.md, agy's ~/.gemini/AGENTS.md.
+        Home-manager owns them then: drop one from the list to keep your own.
+      '';
+    };
     herdr.enable = lib.mkEnableOption ''
       herdr-app's `stews` panel (`mods/stews`, every stew with its agents)
       and the `stews` layout (Herdr's main layout with the panel in place of spaces and
@@ -136,6 +169,11 @@ in
           home.file = links cfg.hostSkills.dir;
         }
       ))
+      (lib.mkIf cfg.hostInstructions.enable {
+        home.file = lib.genAttrs ([ cfg.hostInstructions.file ] ++ cfg.hostInstructions.links) (_: {
+          source = "${cfg.package}/share/stew/AGENTS.md";
+        });
+      })
       (lib.mkIf cfg.herdr.enable {
         xdg.configFile = lib.listToAttrs (
           map (
@@ -216,6 +254,13 @@ in
           };
           env.STEW_HUB = "/run/bento/stew.sock";
         };
+      }
+    )
+    # the instructions beside the skills, which bento's instructionsFrom copies into boxes
+    # (a bento that has the option)
+    ++ lib.optional (options ? programs.bento.instructionsFrom) (
+      lib.mkIf (cfg.bento.enable && cfg.hostInstructions.enable) {
+        programs.bento.instructionsFrom = lib.mkDefault "~/${cfg.hostInstructions.file}";
       }
     )
   );

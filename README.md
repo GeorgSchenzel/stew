@@ -159,6 +159,13 @@ naming it (it could be there); an id two sites list is an error naming both.
   host's agents read that dir (their skills dirs linked to it by the user's config), and
   bento copies it into each box agent's skills dir at each boot
   (`programs.bento.skillsFrom`): stew knows no agent's skills path.
+- `agents/AGENTS.md`: the agents' global instructions, the few rules every agent in a stew
+  follows without loading a skill (keep files in `notes/`, log milestones, start agents with
+  hc in the stew, when to load the skill); in the package (`share/stew/AGENTS.md`). The
+  module links it to `hostInstructions.file` (`~/.agents/AGENTS.md`) and to the host
+  agents' global files (`hostInstructions.links`: `~/.claude/CLAUDE.md`,
+  `~/.config/opencode/AGENTS.md`, `~/.gemini/AGENTS.md`), and bento copies it into boxes
+  (`programs.bento.instructionsFrom`, set by `bento.enable`).
 - `herdr/`: herdr-app's `stews` panel and layout. The panel polls `stew status --json`
   (every 5 s) and renders the board as it comes (the hub's groups, their order and
   `busy`): title and id, then the site, a blocked marker, the last log line. A placed stew
@@ -275,7 +282,11 @@ bento's config: the `stew` channel to the hub's box socket (`bento.hubSocket`, d
 `STEW_HUB`. Skills in boxes are bento's (`programs.bento.skillsFrom =
 "~/.agents/skills"`); `services.stew.bento.skillsFrom` is gone. `hostSkills.enable` (on by
 default with `bento.enable`) links the stew and herdr-core skills into `hostSkills.dir`
-(default `.agents/skills` under HOME), and `herdr.enable` the panel.
+(default `.agents/skills` under HOME); `hostInstructions.enable` (on with `hostSkills`)
+links `agents/AGENTS.md` to `hostInstructions.file` and `hostInstructions.links` (drop a
+path from the list to keep your own file there), and with `bento.enable` sets
+`programs.bento.instructionsFrom` to it (a bento that has the option); `herdr.enable` the
+panel.
 
 Development (no cargo on the host; Linux or macOS): `nix develop --no-pure-eval -c just test`, and
 `just check` for fmt and clippy. The tests use scratch remotes in temp dirs, their own

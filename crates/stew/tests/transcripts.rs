@@ -567,6 +567,35 @@ fn down_waits_only_for_its_own_sessions() {
     assert!(w.root(&other).exists());
 }
 
+/// A worker started in claude's scratchpad of a session in a stew (outside its root) is
+/// that stew's; one whose project dir names a stew but that can't be filed under it
+/// refuses that stew's `down`, and the root is kept.
+#[test]
+fn scratchpad_sessions_and_missed_ones() {
+    let t = setup();
+    let w = &t.w;
+    let id = w.new_stew(&[]);
+    let root = w.root(&id);
+    t.claude("c0ffee01", &root, &["parent"]);
+    let tmp = w.env.base.join("tmp/claude-1");
+    let pad = tmp.join(enc(&root)).join("c0ffee01/scratchpad/work");
+    t.claude("w1", &pad, &["worker"]);
+    w.ok(&["export"]);
+    let meta = json(&t.pushed(&format!("{id}/claude-w1.meta.json")).unwrap());
+    assert_eq!(meta["stew"], id.as_str());
+    // its parent session gone: it can't be told where it ran, and down says so
+    let orphan = tmp.join(enc(&root)).join("c0ffee02/scratchpad");
+    t.claude("w2", &orphan, &["lost"]);
+    let r = w.stew(&["down", &id]);
+    assert_eq!(r.code, 2, "{}", r.stderr);
+    assert!(
+        r.stderr.contains("w2.jsonl ran outside its stew"),
+        "{}",
+        r.stderr
+    );
+    assert!(root.exists());
+}
+
 /// `host_sessions:`: the host's own claude sessions, from scratch config dirs: one outside
 /// every stew under `unassigned/<node>/<project>/`, one in a host stew's root under that
 /// stew (once, however many dirs have it), a sub-agent with its session, a `projects` that

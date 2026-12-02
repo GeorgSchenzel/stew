@@ -59,6 +59,41 @@ sha256() {
 	fi
 }
 
+# pad <projects dir> <cwd>: a session that ran in claude's scratchpad of another session
+# (`…/claude-<uid>/<its project dir>/<its session>/scratchpad…`: a worker it started there)
+# counts as run where that session ran, so it is filed under that session's stew; else the
+# cwd as it is. The project dir names that session exactly, where the encoded dir alone
+# would be lossy.
+padkey() {
+	printf '%s\n' "$1" | sed -n 's#^.*/claude-[^/]*/\([^/][^/]*\)/\([0-9a-f][0-9a-f-]*\)/scratchpad\(/.*\)\{0,1\}$#\1/\2#p'
+}
+pad() {
+	k=$(padkey "$2")
+	if [ -n "$k" ] && [ -f "$1/$k.jsonl" ] && [ ! -L "$1/$k.jsonl" ]; then
+		up=$(grep -m1 -o '"cwd":"[^"]*"' "$1/$k.jsonl" | sed 's/^"cwd":"//; s/"$//')
+		# one level only: a scratchpad's scratchpad stays where it ran
+		if [ -n "$up" ] && [ -z "$(padkey "$up")" ]; then
+			printf '%s\n' "$up"
+			return
+		fi
+	fi
+	printf '%s\n' "$2"
+}
+
+# owner <the rest of a project dir's name after the base's>: the stew dir below the base it
+# names (the longest that is there: the encoding is lossy), else "" (whose it is can't be
+# told: every stew's problem)
+owner() {
+	rest=$1
+	while [ -n "$rest" ]; do
+		[ -d "$base/$rest" ] && [ ! -L "$base/$rest" ] && {
+			printf '%s\n' "$base/$rest"
+			return
+		}
+		case $rest in *-*) rest=${rest%-*} ;; *) rest="" ;; esac
+	done
+}
+
 oneline() {
 	printf '%s' "$*" | tr '\t\n' '  '
 }
@@ -87,7 +122,7 @@ list)
 			[ -d "$d" ] && [ ! -L "$d" ] || continue
 			if [ "$scope" = base ]; then
 				case ${d##*/} in
-				"$enc" | "$enc"-*) ;;
+				"$enc" | "$enc"-* | *-"$enc"-*) ;; # the last: scratchpads (see pad)
 				*) continue ;;
 				esac
 			fi
@@ -105,8 +140,18 @@ list)
 					[ -n "$cwd" ] || cwd=$(grep -m1 -o '"cwd":"[^"]*"' "${f%/subagents/*}.jsonl" 2>/dev/null | sed 's/^"cwd":"//; s/"$//')
 					;;
 				esac
+				cwd=$(pad "$cdir" "$cwd")
 				if [ "$scope" = base ]; then
-					case $cwd in "$base" | "$base"/*) ;; *) continue ;; esac
+					case $cwd in "$base" | "$base"/*) ;; *)
+						# its project dir names a dir below the base, but it did not run
+						# there: a session of a stew that would be missed, said out loud
+						case ${d##*/} in *-"$enc"-*)
+							err "$(owner "${d##*"$enc"-}")" "not exported: $f ran outside its stew (in $cwd); start agents in the stew"
+							;;
+						esac
+						continue
+						;;
+					esac
 				fi
 				sum=$(sha256 <"$f") || {
 					err "$cwd" "cannot read $f"
