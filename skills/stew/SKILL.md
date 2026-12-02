@@ -70,11 +70,15 @@ the root or a dir below it, never a scratchpad or /tmp: a session is filed, expo
 kept by where it started). There is no herdr-app here: a tab is an hc label.
 - A worker (a sub-task, yours to wait for): `hc run --bg --name <n> --cwd <dir> <agent>
   "<task>; report with hc send $HC_TERMINAL_ID"`. It ends when you end; leave it unlabelled.
-- A sibling (work that goes on beside you and after you): add `--outlive-parent`, and the
-  labels below when Georg should see it.
+- A sibling (work that goes on beside you and after you): `hc run --bg --no-parent --name
+  <n> --cwd <dir> …` (or `--parent <t>` to hang it under another terminal), and the labels
+  below when Georg should see it. Not `--outlive-parent`: that keeps a child running after
+  its parent ends, still your child (in `hc wait --children`, its notes typed into you).
 - A tab for Georg (an agent, a server, a shell he will look at): `--label herdr.space=stew
-  --label herdr.tab=<name>` on `hc run` (or `hc label <t> …` later); it shows as a tab of
-  this stew in herdr-app. Unlabelled terminals stay hidden.
+  --label herdr.tab=<id>` on `hc run` (or `hc label <t> …` later); it shows as a tab of
+  this stew in herdr-app. Unlabelled terminals stay hidden. `herdr.tab` is the tab's id,
+  not its name: herdr-app calls a new tab by its place (1, 2, …) until it is named, on the
+  host (`herdr-app do tab.rename '{"id":"<stew id>/<tab id>","name":"<name>"}'`).
 - Long builds and tests run in hc too, so you stay reachable (`hc wait`).
 
 Closing (the work is done, or Georg says to close it):
