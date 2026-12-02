@@ -161,11 +161,13 @@ naming it (it could be there); an id two sites list is an error naming both.
   (`programs.bento.skillsFrom`): stew knows no agent's skills path.
 - `agents/AGENTS.md`: the agents' global instructions, the few rules every agent in a stew
   follows without loading a skill (keep files in `notes/`, log milestones, start agents with
-  hc in the stew, when to load the skill); in the package (`share/stew/AGENTS.md`). The
-  module links it to `hostInstructions.file` (`~/.agents/AGENTS.md`) and to the host
-  agents' global files (`hostInstructions.links`: `~/.claude/CLAUDE.md`,
-  `~/.config/opencode/AGENTS.md`, `~/.gemini/AGENTS.md`), and bento copies it into boxes
-  (`programs.bento.instructionsFrom`, set by `bento.enable`).
+  hc in the stew, when to load the skill): stew's part of each agent's global instructions,
+  merged with the user's own and other tools' parts by Nix. On the host the module adds it
+  to home-manager's `programs.claude-code.context` and `programs.opencode.context` (written
+  to `~/.claude/CLAUDE.md` and `~/.config/opencode/AGENTS.md` with `programs.<agent>.enable`)
+  and writes agy's `~/.gemini/AGENTS.md`; in boxes it adds it to bento's
+  `programs.bento.instructions` (with `bento.enable`), which bento copies to each box
+  agent's global file at each boot.
 - `herdr/`: herdr-app's `stews` panel and layout. The panel polls `stew status --json`
   (every 5 s) and renders the board as it comes (the hub's groups, their order and
   `busy`): title and id, then the site, a blocked marker, the last log line. A placed stew
@@ -283,10 +285,13 @@ bento's config: the `stew` channel to the hub's box socket (`bento.hubSocket`, d
 "~/.agents/skills"`); `services.stew.bento.skillsFrom` is gone. `hostSkills.enable` (on by
 default with `bento.enable`) links the stew and herdr-core skills into `hostSkills.dir`
 (default `.agents/skills` under HOME); `hostInstructions.enable` (on with `hostSkills`)
-links `agents/AGENTS.md` to `hostInstructions.file` and `hostInstructions.links` (drop a
-path from the list to keep your own file there), and with `bento.enable` sets
-`programs.bento.instructionsFrom` to it (a bento that has the option); `herdr.enable` the
-panel.
+adds `agents/AGENTS.md` to `programs.claude-code.context` and `programs.opencode.context`
+(a home-manager that has them; a warning when `programs.<agent>.enable` is off, since the
+file is then not written; give your own text `lib.mkAfter` to put it after stew's) and
+writes `~/.gemini/AGENTS.md` (agy's own text stays in `GEMINI.md`); with `bento.enable` it
+adds the same part to `programs.bento.instructions` (a bento that has the option).
+`hostInstructions.file` and `hostInstructions.links` are gone, and `~/.agents/AGENTS.md`
+is no longer written; `herdr.enable` the panel.
 
 Development (no cargo on the host; Linux or macOS): `nix develop --no-pure-eval -c just test`, and
 `just check` for fmt and clippy. The tests use scratch remotes in temp dirs, their own

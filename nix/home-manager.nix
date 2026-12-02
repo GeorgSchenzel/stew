@@ -8,17 +8,19 @@
 # stub, from the package, into one shared host skills dir (`hostSkills.dir`,
 # ~/.agents/skills), which the host's agents and bento's boxes (`programs.bento.skillsFrom`)
 # read from; stew knows no agent's own skills dir. `hostInstructions.enable` (on with
-# `hostSkills.enable`) links the agents' global instructions (../agents/AGENTS.md: what an
-# agent in a stew must do without loading a skill) to `hostInstructions.file`
-# (~/.agents/AGENTS.md, which bento's `instructionsFrom` copies into boxes) and to each of
-# `hostInstructions.links`, the host agents' global instruction files. `herdr.enable` (off by default) links the
+# `hostSkills.enable`) adds stew's part of the agents' global instructions
+# (../agents/AGENTS.md: what an agent in a stew must do without loading a skill) to
+# home-manager's `programs.claude-code.context` and `programs.opencode.context` (lines,
+# merged with the user's own and other modules' parts) and writes it to agy's
+# ~/.gemini/AGENTS.md (agy has no home-manager module). `herdr.enable` (off by default) links the
 # herdr-app `stews` panel and the `stews` layout that shows it (../herdr) into herdr-app's
 # config dir, file by file (the dirs stay herdr-app's).
 # With bento's module (`programs.bento`) imported, `bento.enable` (off by default) wires the
 # boxes of the one bento site in `settings.sites` to the hub: its box socket, and stew's parts
 # of bento's global config: the `stew` channel to that socket, stew and hc as box tools
-# (pinned to this flake's rev), and `STEW_HUB` (skills in boxes are bento's: its
-# `skillsFrom`). Each stew's cell gets its own
+# (pinned to this flake's rev), `STEW_HUB`, and stew's part of the box agents' instructions
+# (`programs.bento.instructions`; skills in boxes are bento's: its `skillsFrom`). Each
+# stew's cell gets its own
 # `HC_SESSION` from stew; the hub's core is hc's default session.
 self: systems:
 {
@@ -40,6 +42,13 @@ let
   );
   wired = (options ? programs.bento.settings) && cfg.bento.enable;
   boxSite = if wired && lib.length bentoSites == 1 then lib.head bentoSites else null;
+  # stew's part of every agent's global instructions, host and box
+  instructions = builtins.readFile ../agents/AGENTS.md;
+  # the host agents with a home-manager module that takes global instructions (`context`)
+  agents = [
+    "claude-code"
+    "opencode"
+  ];
 in
 {
   options.services.stew = {
@@ -89,28 +98,12 @@ in
       default = cfg.hostSkills.enable;
       defaultText = lib.literalExpression "config.services.stew.hostSkills.enable";
       description = ''
-        The agents' global instructions (`share/stew/AGENTS.md`: the few rules every agent in
-        a stew follows without loading a skill), linked to `hostInstructions.file` and to each
-        of `hostInstructions.links`. Point bento's `programs.bento.instructionsFrom` at
-        `hostInstructions.file` for boxes.
-      '';
-    };
-    hostInstructions.file = lib.mkOption {
-      type = lib.types.str;
-      default = ".agents/AGENTS.md";
-      description = "The shared instructions file, relative to HOME (next to the skills dir).";
-    };
-    hostInstructions.links = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
-      default = [
-        ".claude/CLAUDE.md"
-        ".config/opencode/AGENTS.md"
-        ".gemini/AGENTS.md"
-      ];
-      description = ''
-        The host agents' global instruction files, relative to HOME, linked to the same file:
-        claude's user CLAUDE.md, opencode's global AGENTS.md, agy's ~/.gemini/AGENTS.md.
-        Home-manager owns them then: drop one from the list to keep your own.
+        stew's part of the host agents' global instructions (`agents/AGENTS.md`: the few
+        rules every agent in a stew follows without loading a skill), added to
+        home-manager's `programs.claude-code.context` and `programs.opencode.context` (merged
+        with your own text: give yours `lib.mkAfter`; written only with
+        `programs.<agent>.enable`) and written to agy's `~/.gemini/AGENTS.md` (keep your own
+        agy text in `GEMINI.md`).
       '';
     };
     herdr.enable = lib.mkEnableOption ''
@@ -153,7 +146,22 @@ in
       bento copies skills into boxes now: set `programs.bento.skillsFrom` (e.g.
       "~/.agents/skills", where `services.stew.hostSkills` links the stew skill).
     '')
-  ];
+  ]
+  ++
+    map
+      (
+        o:
+        lib.mkRemovedOptionModule [ "services" "stew" "hostInstructions" o ] ''
+          stew's part of the agents' instructions goes into home-manager's
+          `programs.claude-code.context` and `programs.opencode.context` now (and agy's
+          ~/.gemini/AGENTS.md), merged with your own (give yours `lib.mkAfter`); in boxes into
+          `programs.bento.instructions`. ~/.agents/AGENTS.md is no longer written.
+        ''
+      )
+      [
+        "file"
+        "links"
+      ];
 
   config = lib.mkMerge (
     [
@@ -170,16 +178,23 @@ in
         }
       ))
       (lib.mkIf cfg.hostInstructions.enable {
-        home.file = lib.genAttrs ([ cfg.hostInstructions.file ] ++ cfg.hostInstructions.links) (_: {
-          source = "${cfg.package}/share/stew/AGENTS.md";
-        });
+        # agy has no home-manager module (its own text stays in GEMINI.md)
+        home.file.".gemini/AGENTS.md".text = instructions;
+        warnings = lib.concatMap (
+          agent:
+          let
+            path = "programs.${agent}";
+          in
+          lib.optional (!(options ? programs.${agent}.context))
+            "services.stew.hostInstructions: this home-manager has no ${path}.context, so stew's part of ${agent}'s global instructions is not written."
+          ++
+            lib.optional (options ? programs.${agent}.context && !config.programs.${agent}.enable)
+              "services.stew.hostInstructions: ${path}.enable is off, so stew's part of ${agent}'s global instructions (${path}.context) is not written. Turn it on (package = null keeps your own binary) or turn hostInstructions off."
+        ) agents;
       })
       (lib.mkIf cfg.herdr.enable {
         xdg.configFile = lib.listToAttrs (
-          map (
-            f:
-            lib.nameValuePair "herdr-app/${f}" { source = "${../herdr}/${f}"; }
-          ) [
+          map (f: lib.nameValuePair "herdr-app/${f}" { source = "${../herdr}/${f}"; }) [
             "mods/stews/main.js"
             "mods/stews/mod.json"
             "mods/stews/play.svg"
@@ -256,11 +271,17 @@ in
         };
       }
     )
-    # the instructions beside the skills, which bento's instructionsFrom copies into boxes
-    # (a bento that has the option)
-    ++ lib.optional (options ? programs.bento.instructionsFrom) (
-      lib.mkIf (cfg.bento.enable && cfg.hostInstructions.enable) {
-        programs.bento.instructionsFrom = lib.mkDefault "~/${cfg.hostInstructions.file}";
+    # stew's part of the host agents' instructions (a home-manager that has the options)
+    ++ map (
+      agent:
+      lib.mkIf cfg.hostInstructions.enable {
+        programs.${agent}.context = instructions;
+      }
+    ) (lib.filter (agent: options ? programs.${agent}.context) agents)
+    # stew's part of the box agents' instructions (a bento that has the option)
+    ++ lib.optional (options ? programs.bento.instructions) (
+      lib.mkIf cfg.bento.enable {
+        programs.bento.instructions = instructions;
       }
     )
   );

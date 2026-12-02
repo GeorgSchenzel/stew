@@ -32,8 +32,6 @@ rustPlatform.buildRustPackage {
     mkdir -p $out/share/stew
     # the skills (stew's and hc's stub), for `hostSkills`
     cp -r ${../skills} $out/share/stew/skills
-    # the agents' global instructions, for `hostInstructions`
-    cp ${../agents/AGENTS.md} $out/share/stew/AGENTS.md
     wrapProgram $out/bin/stew \
       --suffix PATH : ${lib.makeBinPath [ gitMinimal ]}
   '';
