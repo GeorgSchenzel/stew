@@ -16,7 +16,7 @@ use crate::id;
 use crate::inspect::{self, CLONE, LOCK, SET, SYNC, sh};
 use crate::notes::{self, lock_yaml, parse_lock};
 use crate::proto::{LockEntry, Reply};
-use crate::refs::ls_remotes;
+use crate::refs::{RemoteRefs, ls_remotes};
 use crate::runtime::{self, Hc};
 use crate::transcripts::{self, Exported, Transcripts};
 use crate::url::{looks_like_url, normalize, owner_name, repo_name};
@@ -522,6 +522,17 @@ impl Hub {
                 let _last = self.mirror_lock();
                 mirror.ensure()?;
                 mirror.fetch()?;
+                // in the https form `up` clones (an scp-style origin of a host stew's clone,
+                // say); a remote that isn't a URL stays as it is
+                let lock: Vec<LockEntry> = lock
+                    .into_iter()
+                    .map(|mut e| {
+                        if let Some(n) = e.remote.as_deref().and_then(|r| normalize(r).ok()) {
+                            e.remote = Some(n);
+                        }
+                        e
+                    })
+                    .collect();
                 let lock = lock_yaml(&lock);
                 let mut files = vec![("stew.lock", lock.as_str())];
                 let yaml;
@@ -1087,35 +1098,37 @@ impl Hub {
 
 /// The clones `up` makes from a lock: each locked branch that is still on its remote (the
 /// branch's head, not the locked commit), else (with a warning) the remote's default; a
-/// detached one at its commit. One without a remote is left out, with a warning.
+/// detached one at its commit. One without a remote is left out, with a warning. Remotes
+/// are cloned in their https form (`url::normalize`), whatever the lock says (an scp-style
+/// one from a host stew, say): a box has no ssh key, only the token helpers.
 fn clones_from(id: &str, lock: &[LockEntry], warnings: &mut Vec<String>) -> Result<Vec<Checkout>> {
-    let with: Vec<&LockEntry> = lock
-        .iter()
-        .filter(|e| {
-            let has = e.remote.is_some();
-            if !has {
-                warnings.push(format!("{}: no remote in the lock, not cloned", e.name));
-            }
-            has
-        })
-        .collect();
-    let remotes: Vec<&str> = with
-        .iter()
-        .map(|e| e.remote.as_deref().unwrap_or_default())
-        .collect();
+    clones_with(id, lock, warnings, ls_remotes)
+}
+
+/// `clones_from` with the remotes' branches from `ls`.
+fn clones_with(
+    id: &str,
+    lock: &[LockEntry],
+    warnings: &mut Vec<String>,
+    ls: impl FnOnce(&[&str]) -> Vec<Result<RemoteRefs>>,
+) -> Result<Vec<Checkout>> {
+    let drop = |name: &str, err: &dyn std::fmt::Display| {
+        fail!("{name}: {err} (to place it without that repo: `stew repo drop {id} {name}`)")
+    };
+    let mut with = Vec::new();
+    for e in lock {
+        match &e.remote {
+            Some(raw) => with.push((e, normalize(raw).map_err(|err| drop(&e.name, &err))?)),
+            None => warnings.push(format!("{}: no remote in the lock, not cloned", e.name)),
+        }
+    }
+    let remotes: Vec<&str> = with.iter().map(|(_, r)| r.as_str()).collect();
     let mut all = Vec::new();
-    for (e, refs) in with.iter().zip(ls_remotes(&remotes)) {
-        all.push(refs.map_err(|err| {
-            fail!(
-                "{}: {err} (to place it without that repo: `stew repo drop {id} {}`)",
-                e.name,
-                e.name
-            )
-        })?);
+    for ((e, _), refs) in with.iter().zip(ls(&remotes)) {
+        all.push(refs.map_err(|err| drop(&e.name, &err))?);
     }
     let mut out = Vec::new();
-    for (e, refs) in with.iter().zip(&all) {
-        let remote = e.remote.clone().unwrap_or_default();
+    for ((e, remote), refs) in with.into_iter().zip(&all) {
         let (branch, commit) = match &e.branch {
             Some(b) if refs.has(b) => (b.clone(), String::new()),
             Some(b) => {
@@ -1217,4 +1230,66 @@ fn verify(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, remote: Option<&str>, branch: Option<&str>) -> LockEntry {
+        LockEntry {
+            name: name.into(),
+            remote: remote.map(String::from),
+            branch: branch.map(String::from),
+            commit: Some("abc".into()),
+        }
+    }
+
+    #[test]
+    fn up_clones_the_https_form() {
+        let lock = [
+            entry(
+                "tuna-eval",
+                Some("git@gitlab.tuwien.ac.at:future-fit-projekt-tuna/tuna-eval.git"),
+                Some("main"),
+            ),
+            entry("local", Some("/srv/git/local.git"), None),
+            entry("loose", None, None),
+        ];
+        let mut asked = Vec::new();
+        let mut warnings = Vec::new();
+        let out = clones_with("q3xh", &lock, &mut warnings, |remotes| {
+            asked = remotes.iter().map(|r| r.to_string()).collect();
+            remotes
+                .iter()
+                .map(|_| Ok(RemoteRefs::parse("abc\trefs/heads/main\n")))
+                .collect()
+        })
+        .unwrap();
+        let https = "https://gitlab.tuwien.ac.at/future-fit-projekt-tuna/tuna-eval";
+        assert_eq!(asked, [https, "/srv/git/local.git"]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(
+            (out[0].remote.as_str(), out[0].branch.as_str()),
+            (https, "main")
+        );
+        assert_eq!(
+            (out[1].remote.as_str(), out[1].commit.as_str()),
+            ("/srv/git/local.git", "abc")
+        );
+        assert_eq!(warnings, ["loose: no remote in the lock, not cloned"]);
+    }
+
+    #[test]
+    fn up_refuses_a_lock_remote_that_isnt_a_url() {
+        let lock = [entry("x", Some("ftp://host/x"), None)];
+        let err = clones_with("q3xh", &lock, &mut vec![], |_| unreachable!())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            err.contains("x: not a git remote URL") && err.contains("stew repo drop q3xh x"),
+            "{err}"
+        );
+    }
 }
