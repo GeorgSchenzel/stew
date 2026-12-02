@@ -50,6 +50,15 @@ emit() {
 	printf '\n'
 }
 
+# sha256 of stdin, "<hex>  -": coreutils' sha256sum, or shasum on macOS, which has none
+sha256() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum
+	else
+		shasum -a 256
+	fi
+}
+
 oneline() {
 	printf '%s' "$*" | tr '\t\n' '  '
 }
@@ -99,7 +108,7 @@ list)
 				if [ "$scope" = base ]; then
 					case $cwd in "$base" | "$base"/*) ;; *) continue ;; esac
 				fi
-				sum=$(sha256sum <"$f") || {
+				sum=$(sha256 <"$f") || {
 					err "$cwd" "cannot read $f"
 					continue
 				}
