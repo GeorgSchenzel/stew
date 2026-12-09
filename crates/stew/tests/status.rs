@@ -353,3 +353,70 @@ fn a_box_is_warned_about_its_own_branch() {
         none.stderr
     );
 }
+
+/// The board never waits on the network. With the notes remote hung (it accepts and never
+/// answers): status answers from the mirror as last fetched, saying it is fetching, within
+/// the grace on the daemon's first call and at once after; a command stuck on the mirror
+/// (`set`, behind the refresher's fetch, then fetching itself) doesn't hold it up either.
+#[test]
+fn board_never_waits_on_the_notes_remote() {
+    use std::net::TcpListener;
+    use std::process::{Command, Stdio};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    let mut w = World::new("");
+    branch(&w, "slow-otter", "title: Slow\nstate: backlog\n", None, 0);
+    assert!(find(&json(&w, &["status", "--json"]), "slow-otter").is_some());
+
+    let hung = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = hung.local_addr().unwrap().port();
+    let conns = Arc::new(AtomicUsize::new(0));
+    let seen = conns.clone();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for c in hung.incoming() {
+            held.push(c);
+            seen.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let config = w.env.home.join(".config/stew/config.yaml");
+    let text = fs::read_to_string(&config).unwrap();
+    let text = text.replace(
+        &format!("artifacts: {}", w.notes.display()),
+        &format!("artifacts: http://127.0.0.1:{port}/notes.git"),
+    );
+    fs::write(&config, text).unwrap();
+    w.start();
+
+    let fast = |within: Duration| {
+        let t = Instant::now();
+        let r = w.ok(&["status", "--json"]);
+        assert!(t.elapsed() < within, "status took {:?}", t.elapsed());
+        let v: Value = serde_json::from_str(&r.stdout).unwrap();
+        assert!(find(&v, "slow-otter").is_some(), "{v}");
+        assert!(r.stderr.contains("fetching the notes repo"), "{}", r.stderr);
+    };
+    // the first call waits the grace (2 s) for the daemon's first fetch, then answers
+    fast(Duration::from_secs(4));
+    common::wait_for("the refresher's fetch", 10, || {
+        conns.load(Ordering::SeqCst) >= 1
+    });
+    fast(Duration::from_secs(1));
+
+    // `set` waits for the mirror (the refresher's fetch has it), then fetches under it
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_stew"));
+    cmd.args(["set", "slow-otter", "state=active"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    w.env.envs(&mut cmd);
+    cmd.env("STEW_HUB", &w.socket);
+    let _set = common::Kid(cmd.spawn().unwrap());
+    common::wait_for("set to be stuck", 10, || {
+        let v = json(&w, &["status", "--json"]);
+        find(&v, "slow-otter").unwrap()["busy"] == "setting its state"
+    });
+    fast(Duration::from_secs(1));
+}

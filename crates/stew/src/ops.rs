@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::agent;
 use crate::config::Config;
-use crate::daemon::{FETCH_TTL, Hub, progress};
+use crate::daemon::{Hub, progress};
 use crate::driver::{self, Driver, ExecOpts};
 use crate::error::{Error, Result, fail};
 use crate::id;
@@ -305,7 +305,7 @@ impl Hub {
         sites.all_answered(&format!("placing stew {id}"))?;
         let (site, driver) = self.driver(config, site)?;
         let branch = self
-            .branches(config, Duration::ZERO, &mut warnings)?
+            .fetched_branches(config, &mut warnings)?
             .into_iter()
             .find(|b| b.id == id)
             .ok_or_else(|| fail!("no stew {id} (no branch stew/{id})"))?;
@@ -345,7 +345,7 @@ impl Hub {
         };
         // what a site has that is a stew (a dir on a host may be anything)
         let stews: BTreeSet<String> = self
-            .branches(config, FETCH_TTL, &mut warnings)?
+            .branches(config, &mut warnings)?
             .into_iter()
             .map(|b| b.id)
             .collect();
@@ -519,9 +519,8 @@ impl Hub {
             })
             .and_then(|lock| {
                 let mirror = self.mirror(config)?;
-                let _last = self.mirror_lock();
-                mirror.ensure()?;
-                mirror.fetch()?;
+                let _lock = self.mirror_lock();
+                self.fetch_mirror(&mirror)?;
                 // in the https form `up` clones (an scp-style origin of a host stew's clone,
                 // say); a remote that isn't a URL stays as it is
                 let lock: Vec<LockEntry> = lock
@@ -608,9 +607,8 @@ impl Hub {
             // as `up` from reading the lock to placing it: one at a time
             let _busy = self.busy(id, "dropping a repo")?;
             let mirror = self.mirror(config)?;
-            let _last = self.mirror_lock();
-            mirror.ensure()?;
-            mirror.fetch()?;
+            let _lock = self.mirror_lock();
+            self.fetch_mirror(&mirror)?;
             let branch = mirror
                 .branches()?
                 .into_iter()
@@ -688,9 +686,8 @@ impl Hub {
         let _busy = self.busy(id, "setting its state")?;
         let Some(site) = self.placed(config, id)? else {
             let mirror = self.mirror(config)?;
-            let _last = self.mirror_lock();
-            mirror.ensure()?;
-            mirror.fetch()?;
+            let _lock = self.mirror_lock();
+            self.fetch_mirror(&mirror)?;
             let branch = mirror
                 .branches()?
                 .into_iter()
@@ -825,7 +822,7 @@ impl Hub {
     /// Every repo a stew's lock names (its https form), each once, sorted.
     pub fn used_repos(&self, config: &Config, warnings: &mut Vec<String>) -> Result<Vec<String>> {
         let mut out: Vec<String> = Vec::new();
-        for b in self.branches(config, FETCH_TTL, warnings)? {
+        for b in self.branches(config, warnings)? {
             if b.meta().is_err() {
                 continue;
             }

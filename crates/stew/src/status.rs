@@ -1,5 +1,5 @@
-//! `status`: every stew from the notes mirror (fetched when older than
-//! `FETCH_TTL`), with where it is placed (the site's full name, `<node>/<site>`) and the
+//! `status`: every stew from the notes mirror as it is (never waiting on the network: the
+//! daemon's refresher fetches it, `daemon::refresher`), with where it is placed (the site's full name, `<node>/<site>`) and the
 //! site's word for it from the sites (one
 //! call each), its agents (one call to hc), and whether it is blocked (a `needs` that is not
 //! done), and what a command is doing to it right now. Done stews are listed for two weeks
@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::config::Config;
-use crate::daemon::{FETCH_TTL, Hub};
+use crate::daemon::Hub;
 use crate::driver::{self, Driver};
 use crate::error::{Result, fail};
 use crate::id;
@@ -114,7 +114,7 @@ impl Hub {
                 warnings.push(format!("site {name}: {e}"));
             }
         }
-        let branches = self.branches(config, FETCH_TTL, &mut warnings)?;
+        let branches = self.branches(config, &mut warnings)?;
         // a place named like a stew whose branch the mirror lacks: said once
         for (name, listed) in &sites.0 {
             for id in listed.iter().flat_map(|l| l.keys()) {

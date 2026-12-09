@@ -1,7 +1,8 @@
 //! Git on the hub, hook-free: no hooks, no fsmonitor, never a prompt (a credential problem
 //! fails instead of hanging the daemon), never longer than `TIMEOUT` (a remote that hangs
 //! fails instead of holding status, `new` and `up`), or `TRANSFER` for what moves a repo's
-//! history (fetches, clones, pushes of the mirror's and the transcripts'). The hub's own repos
+//! history (fetches, clones, pushes of the transcripts'). A stalled connection fails sooner:
+//! low-speed limits for http, `ConnectTimeout` and keepalives for ssh. The hub's own repos
 //! only (the notes mirror, the transcripts) and `ls-remote`; git in clones runs in the box.
 
 use std::ffi::OsStr;
@@ -31,8 +32,14 @@ where
             "core.hooksPath=/dev/null",
             "-c",
             "core.fsmonitor=false",
+            // under 1 KB/s for 20 s: stalled
+            "-c",
+            "http.lowSpeedLimit=1000",
+            "-c",
+            "http.lowSpeedTime=20",
         ])
-        .env("GIT_TERMINAL_PROMPT", "0");
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_SSH_COMMAND", ssh_command());
     let mut shown = String::from("git");
     for a in args {
         shown.push(' ');
@@ -40,6 +47,18 @@ where
         cmd.arg(a);
     }
     (cmd, shown)
+}
+
+/// ssh as git at the hub runs it (`GIT_SSH_COMMAND`, else `ssh`): never a prompt, a connect
+/// that fails within 15 s, a silent server dropped within a minute.
+fn ssh_command() -> String {
+    let ssh = std::env::var("GIT_SSH_COMMAND")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "ssh".into());
+    format!(
+        "{ssh} -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+    )
 }
 
 /// Runs git in `dir` with extra `env` and optional stdin; returns raw stdout, or an error

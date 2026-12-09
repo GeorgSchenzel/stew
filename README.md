@@ -108,8 +108,9 @@ second needs its own socket unit and a channel per box from bento.
 
 Every request carries the client's protocol version; any other is refused with a word to
 rebuild. The hub keeps no state of its own: a mirror of the notes repo
-(`~/.local/share/stew/artifacts.git`, fetched when status asks and it is older than 15 s)
-and the transcripts checkout (`~/.local/share/stew/transcripts`), both rebuildable from
+(`~/.local/share/stew/artifacts.git`, fetched in the background every minute while status
+is asked for, backing off to 10 min while the remote fails; status reads it as it is and
+never waits on the network, a failed fetch is a warning) and the transcripts checkout (`~/.local/share/stew/transcripts`), both rebuildable from
 their remotes. Where a stew is placed, the sites say (`bento cell ls`, which lists a
 stopped box's cells too, as `down`; a host site's dirs), asked each time: a site that
 can't be asked is a warning in `status`, and `new` and `up` of a stew no site lists refuse

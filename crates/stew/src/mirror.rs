@@ -9,7 +9,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::error::{Result, fail};
-use crate::git::{git, git_ok, git_transfer, git_with, identity};
+use crate::git::{git, git_ok, git_with, identity};
 use crate::id;
 use crate::notes::{Meta, parse_lock, parse_meta};
 use crate::proto::LockEntry;
@@ -78,9 +78,10 @@ impl Mirror {
         Ok(())
     }
 
-    /// Brings every `stew/*` branch up to date with the remote.
+    /// Brings every `stew/*` branch up to date with the remote (within git's `TIMEOUT`: the
+    /// notes are small, and the mirror is locked meanwhile).
     pub fn fetch(&self) -> Result<()> {
-        git_transfer(&self.dir, ["fetch", "--quiet", "--prune", "origin"])
+        git(&self.dir, ["fetch", "--quiet", "--prune", "origin"])
             .map(|_| ())
             .map_err(|e| fail!("cannot fetch the notes repo: {e}"))
     }
@@ -224,24 +225,27 @@ impl Mirror {
             [
                 "for-each-ref",
                 "--sort=-committerdate",
-                "--format=%(refname:lstrip=3) %(committerdate:unix)",
+                "--format=%(refname:lstrip=3) %(objectname) %(committerdate:unix)",
                 "refs/heads/stew/",
             ],
         )?;
-        let rows: Vec<(&str, i64)> = listing
+        // each by its commit: a fetch may move or prune the branch meanwhile (the board reads
+        // without the mirror lock)
+        let rows: Vec<(&str, &str, i64)> = listing
             .lines()
             .filter_map(|l| {
-                let (id, t) = l.split_once(' ')?;
-                Some((id, t.parse().unwrap_or(0)))
+                let mut w = l.splitn(3, ' ');
+                let (id, sha, t) = (w.next()?, w.next()?, w.next()?);
+                Some((id, sha, t.parse().unwrap_or(0)))
             })
             .collect();
         if rows.is_empty() {
             return Ok(vec![]);
         }
         let mut input = String::new();
-        for (id, _) in &rows {
+        for (_, sha, _) in &rows {
             for name in FILES {
-                input.push_str(&format!("{}:{name}\n", branch(id)));
+                input.push_str(&format!("{sha}:{name}\n"));
             }
         }
         let out = git_with(
@@ -252,7 +256,7 @@ impl Mirror {
         )?;
         let mut rest = &out[..];
         let mut all = Vec::new();
-        for (id, updated) in rows {
+        for (id, _, updated) in rows {
             let mut files: [Option<String>; 3] = Default::default();
             for f in &mut files {
                 *f = next_blob(&mut rest)?;
